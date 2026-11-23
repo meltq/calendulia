@@ -108,7 +108,8 @@ internal fun ColumnReader.toEventDetailCore(
         selfStatus = mapAttendeeStatus(getInt(EventDetailProjection.IDX_SELF_ATTENDEE_STATUS)),
         eventColor = eventColor,
         eventColorKey = eventColorKey,
-        isException = !isNull(EventDetailProjection.IDX_ORIGINAL_ID),
+        isException = !isNull(EventDetailProjection.IDX_ORIGINAL_ID) || !isNull(EventDetailProjection.IDX_ORIGINAL_SYNC_ID),
+        originalOccurrenceMillis = getLongOrNull(EventDetailProjection.IDX_ORIGINAL_INSTANCE_TIME),
     )
 }
 

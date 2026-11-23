@@ -197,6 +197,8 @@ data class EventDetail(
      * whatever [rrule] a sync adapter left on it.
      */
     val isException: Boolean = false,
+    /** The original series instant for a modified occurrence, when supplied. */
+    val originalOccurrenceMillis: Long? = null,
 )
 
 /**

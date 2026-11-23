@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import de.jeanlucmakiola.calendula.data.calendar.CalendarRepository
+import de.jeanlucmakiola.calendula.data.calendar.ActivityOperationPendingException
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.EventSearch
 import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
@@ -49,6 +51,8 @@ sealed interface SearchUiState {
         val results: SearchResults,
         /** Rows from these are kept out of selection rather than failing later. */
         val readOnlyCalendarIds: Set<Long> = emptySet(),
+        /** Search hits that belong to a grouped weekly activity. */
+        val activityEventIds: Set<Long> = emptySet(),
     ) : SearchUiState {
         val events: List<EventInstance> get() = results.allHits.map { it.event }
 
@@ -101,8 +105,9 @@ class SearchViewModel @Inject constructor(
             } else {
                 val now = Clock.System.now()
                 val zone = TimeZone.currentSystemDefault()
+                val candidates = repository.searchEvents(q)
                 val results = EventSearch.search(
-                    candidates = repository.searchEvents(q),
+                    candidates = candidates,
                     query = q,
                     now = now,
                     todayStart = now.toLocalDateTime(zone).date.atStartOfDayIn(zone),
@@ -114,6 +119,9 @@ class SearchViewModel @Inject constructor(
                     SearchUiState.Results(
                         results = results,
                         readOnlyCalendarIds = readOnlyCalendarIds(),
+                        activityEventIds = candidates.filter {
+                            it.isActivity || parseActivityGroupDescription(it.description.orEmpty()).groupId != null
+                        }.map { it.event.eventId }.toSet(),
                     )
                 }
             }
@@ -148,7 +156,12 @@ class SearchViewModel @Inject constructor(
     fun selectionHasRecurring(): Boolean {
         val results = state.value as? SearchUiState.Results ?: return false
         val picked = _selection.value
-        return results.events.any { it.eventId in picked && it.isRecurring }
+        return results.events.any { it.eventId in picked && (it.isRecurring || it.eventId in results.activityEventIds) }
+    }
+
+    fun selectionHasActivity(): Boolean {
+        val results = state.value as? SearchUiState.Results ?: return false
+        return _selection.value.any { it in results.activityEventIds }
     }
 
     /**
@@ -168,17 +181,47 @@ class SearchViewModel @Inject constructor(
             var deleted = 0
             var failed = 0
             var denied = false
+            // Read grouping before deleting anything: a whole-activity write can
+            // remove several selected search hits in one operation.
+            val groups = mutableMapOf<Long, Pair<Long, java.util.UUID>?>()
             for (event in targets) {
                 try {
-                    withContext(io) { deleteOne(event, scope) }
-                    deleted++
+                    val detail = withContext(io) { repository.eventDetail(event.eventId) }
+                    val id = parseActivityGroupDescription(detail.description.orEmpty()).groupId
+                    groups[event.eventId] = id?.let { event.calendarId to it }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: SecurityException) {
                     denied = true
                     break
+                } catch (_: Exception) {
+                    // A later delete rechecks the event and reports the failure.
+                    groups[event.eventId] = null
+                }
+            }
+            val completedGroups = mutableMapOf<Pair<Long, java.util.UUID>, Boolean>()
+            for (event in if (denied) emptyList() else targets.sortedBy { it.start }) {
+                val group = groups[event.eventId].takeUnless { scope == RecurringWriteScope.ThisEvent }
+                val previous = group?.let { completedGroups[it] }
+                if (previous != null) {
+                    if (previous) deleted++ else failed++
+                    continue
+                }
+                try {
+                    withContext(io) { deleteOne(event, scope, isActivity = groups[event.eventId] != null) }
+                    deleted++
+                    if (group != null) completedGroups[group] = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: SecurityException) {
+                    denied = true
+                    break
+                } catch (e: ActivityOperationPendingException) {
+                    failed++
+                    break
                 } catch (e: Exception) {
                     failed++
+                    if (group != null) completedGroups[group] = false
                 }
             }
             _selection.value = emptySet()
@@ -196,11 +239,11 @@ class SearchViewModel @Inject constructor(
         _deleteState.value = BulkDeleteUiState.Idle
     }
 
-    private suspend fun deleteOne(event: EventInstance, scope: RecurringWriteScope) {
+    private suspend fun deleteOne(event: EventInstance, scope: RecurringWriteScope, isActivity: Boolean) {
         repository.deleteEvent(
             eventId = event.eventId,
             beginMillis = event.start.toEpochMilliseconds(),
-            scope = if (event.isRecurring) scope else RecurringWriteScope.AllEvents,
+            scope = if (event.isRecurring || isActivity) scope else RecurringWriteScope.AllEvents,
         )
     }
 

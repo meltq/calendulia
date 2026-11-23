@@ -9,6 +9,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -21,11 +23,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import de.jeanlucmakiola.calendula.R
 import de.jeanlucmakiola.calendula.data.calendar.CalendarRepository
 import de.jeanlucmakiola.calendula.data.calendar.NoSuchEventException
+import de.jeanlucmakiola.calendula.data.calendar.ActivityGroupUnsafeException
+import de.jeanlucmakiola.calendula.data.calendar.ActivityWriteResult
+import de.jeanlucmakiola.calendula.data.calendar.ActivityOperationPendingException
+import de.jeanlucmakiola.calendula.data.calendar.deleteWeeklyActivity
 import de.jeanlucmakiola.calendula.data.ics.IcsExporter
 import de.jeanlucmakiola.calendula.domain.EventDetail
 import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
@@ -64,14 +71,24 @@ suspend fun CalendarRepository.deleteEvent(
     eventId: Long,
     beginMillis: Long,
     scope: RecurringWriteScope,
-) = when (scope) {
-    RecurringWriteScope.AllEvents -> deleteEvent(eventId)
-    RecurringWriteScope.ThisEvent -> deleteOccurrence(eventId, beginMillis)
-    RecurringWriteScope.ThisAndFollowing -> deleteEventFromOccurrence(eventId, beginMillis)
+    selectedScheduleOnly: Boolean = false,
+) {
+    val activity = deleteWeeklyActivity(eventId, beginMillis, scope, selectedScheduleOnly)
+    when (activity) {
+        null -> when (scope) {
+            RecurringWriteScope.AllEvents -> deleteEvent(eventId)
+            RecurringWriteScope.ThisEvent -> deleteOccurrence(eventId, beginMillis)
+            RecurringWriteScope.ThisAndFollowing -> deleteEventFromOccurrence(eventId, beginMillis)
+        }
+        ActivityWriteResult.Complete -> Unit
+        ActivityWriteResult.ChangedExternally -> throw ActivityGroupUnsafeException()
+        else -> throw ActivityOperationPendingException()
+    }
 }
 
+
 /** How a [tryDeleteEvent] ended. */
-enum class DeleteOutcome { Deleted, Gone, NeedsPermission, Failed }
+enum class DeleteOutcome { Deleted, Gone, NeedsPermission, Failed, ActivityUnsafe, ActivityNeedsReview }
 
 /** Whether this install may read the calendar at all. */
 fun Context.canReadCalendar(): Boolean =
@@ -86,8 +103,9 @@ suspend fun CalendarRepository.tryDeleteEvent(
     eventId: Long,
     beginMillis: Long,
     scope: RecurringWriteScope,
+    selectedScheduleOnly: Boolean = false,
 ): DeleteOutcome = try {
-    deleteEvent(eventId, beginMillis, scope)
+    deleteEvent(eventId, beginMillis, scope, selectedScheduleOnly)
     DeleteOutcome.Deleted
 } catch (e: CancellationException) {
     throw e
@@ -95,6 +113,10 @@ suspend fun CalendarRepository.tryDeleteEvent(
     DeleteOutcome.NeedsPermission
 } catch (e: NoSuchEventException) {
     DeleteOutcome.Gone
+} catch (e: ActivityGroupUnsafeException) {
+    DeleteOutcome.ActivityUnsafe
+} catch (e: ActivityOperationPendingException) {
+    DeleteOutcome.ActivityNeedsReview
 } catch (e: Exception) {
     Log.w("EventActions", "Delete failed (scope=$scope, eventId=$eventId)", e)
     DeleteOutcome.Failed
@@ -137,8 +159,11 @@ fun DeleteEventDialog(
     isRecurring: Boolean,
     onConfirm: (RecurringWriteScope) -> Unit,
     onDismiss: () -> Unit,
+    isActivity: Boolean = false,
+    onConfirmActivity: ((RecurringWriteScope, Boolean) -> Unit)? = null,
 ) {
     var scope by rememberSaveable { mutableStateOf(RecurringWriteScope.ThisEvent) }
+    var selectedScheduleOnly by rememberSaveable { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -151,22 +176,34 @@ fun DeleteEventDialog(
         },
         text = {
             if (isRecurring) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                     OptionCard(
                         label = stringResource(R.string.event_delete_option_occurrence),
-                        onClick = { scope = RecurringWriteScope.ThisEvent },
+                        onClick = { scope = RecurringWriteScope.ThisEvent; selectedScheduleOnly = false },
                         selected = scope == RecurringWriteScope.ThisEvent,
                     )
                     OptionCard(
-                        label = stringResource(R.string.event_delete_option_following),
-                        onClick = { scope = RecurringWriteScope.ThisAndFollowing },
-                        selected = scope == RecurringWriteScope.ThisAndFollowing,
+                        label = stringResource(if (isActivity) R.string.weekly_activity_following_all else R.string.event_delete_option_following),
+                        onClick = { scope = RecurringWriteScope.ThisAndFollowing; selectedScheduleOnly = false },
+                        selected = scope == RecurringWriteScope.ThisAndFollowing && !selectedScheduleOnly,
                     )
                     OptionCard(
-                        label = stringResource(R.string.event_delete_option_series),
-                        onClick = { scope = RecurringWriteScope.AllEvents },
-                        selected = scope == RecurringWriteScope.AllEvents,
+                        label = stringResource(if (isActivity) R.string.weekly_activity_all_all else R.string.event_delete_option_series),
+                        onClick = { scope = RecurringWriteScope.AllEvents; selectedScheduleOnly = false },
+                        selected = scope == RecurringWriteScope.AllEvents && !selectedScheduleOnly,
                     )
+                    if (isActivity) {
+                        OptionCard(
+                            label = stringResource(R.string.weekly_activity_following_one),
+                            onClick = { scope = RecurringWriteScope.ThisAndFollowing; selectedScheduleOnly = true },
+                            selected = scope == RecurringWriteScope.ThisAndFollowing && selectedScheduleOnly,
+                        )
+                        OptionCard(
+                            label = stringResource(R.string.weekly_activity_all_one),
+                            onClick = { scope = RecurringWriteScope.AllEvents; selectedScheduleOnly = true },
+                            selected = scope == RecurringWriteScope.AllEvents && selectedScheduleOnly,
+                        )
+                    }
                 }
             } else {
                 Text(stringResource(R.string.event_delete_body))
@@ -174,7 +211,11 @@ fun DeleteEventDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { onConfirm(if (isRecurring) scope else RecurringWriteScope.AllEvents) },
+                onClick = {
+                    val selected = if (isRecurring) scope else RecurringWriteScope.AllEvents
+                    if (isActivity && onConfirmActivity != null) onConfirmActivity(selected, selectedScheduleOnly)
+                    else onConfirm(selected)
+                },
             ) {
                 Text(
                     text = stringResource(R.string.event_detail_delete),

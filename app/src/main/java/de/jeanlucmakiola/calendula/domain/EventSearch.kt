@@ -16,6 +16,8 @@ data class SearchCandidate(
     /** Null when the event has none: [EventInstance.title] is then a display
      *  placeholder, which the query must not catch on. */
     val title: String? = event.title,
+    /** Group metadata is kept out of searchable/displayed notes. */
+    val isActivity: Boolean = false,
 )
 
 /** A matched run inside one of a hit's texts, for highlighting. */

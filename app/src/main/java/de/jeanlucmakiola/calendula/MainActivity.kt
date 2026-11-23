@@ -1,5 +1,7 @@
 package de.jeanlucmakiola.calendula
 
+import de.jeanlucmakiola.calendula.ui.common.ActivityRecoveryHost
+
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -252,6 +254,7 @@ class MainActivity : AppCompatActivity() {
                         },
                     )
                 }
+                ActivityRecoveryHost()
             }
         }
     }

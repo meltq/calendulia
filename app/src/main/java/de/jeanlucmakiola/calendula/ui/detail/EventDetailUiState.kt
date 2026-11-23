@@ -40,4 +40,5 @@ sealed interface DeleteUiState {
     /** WRITE_CALENDAR was revoked between the tap and the provider call. */
     data object NeedsPermission : DeleteUiState
     data object Failed : DeleteUiState
+    data object ActivityUnsafe : DeleteUiState
 }

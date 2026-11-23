@@ -6,11 +6,13 @@ import de.jeanlucmakiola.calendula.domain.EventDetail
 import de.jeanlucmakiola.calendula.domain.EventForm
 import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.SearchCandidate
+import de.jeanlucmakiola.calendula.domain.WeeklyActivityStep
 import de.jeanlucmakiola.calendula.domain.ics.IcsEvent
 import de.jeanlucmakiola.calendula.domain.ics.IcsImportSummary
 import de.jeanlucmakiola.calendula.domain.ics.ParsedIcsEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlin.time.Instant
 
 interface CalendarRepository {
@@ -27,6 +29,33 @@ interface CalendarRepository {
     val localChanges: Flow<Unit>
 
     suspend fun eventDetail(eventId: Long): EventDetail
+
+    /** Find the master rows that share a synced description marker. */
+    suspend fun activityGroupMembers(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        throw UnsupportedOperationException("Activity group lookup is unavailable")
+
+    suspend fun activityDetachedOccurrences(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        throw UnsupportedOperationException("Activity occurrence lookup is unavailable")
+
+    suspend fun activityExceptionRows(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        throw UnsupportedOperationException("Activity exception lookup is unavailable")
+
+    /** Read recurrence additions and exceptions before changing an activity schedule. */
+    suspend fun activitySeriesSafety(eventId: Long): ActivitySeriesSafety =
+        throw UnsupportedOperationException("Activity exception inspection is unavailable")
+
+    /** Write an activity plan with durable recovery for partial provider writes. */
+    suspend fun writeActivity(
+        calendarId: Long,
+        groupId: java.util.UUID,
+        zoneId: String,
+        steps: List<WeeklyActivityStep>,
+    ): ActivityWriteResult = throw UnsupportedOperationException("Activity writes are unavailable")
+
+    suspend fun pendingActivityWrite(): ActivityWriteProgress? = null
+    val activityRecovery: Flow<ActivityRecoveryState> get() = flowOf(ActivityRecoveryState.None)
+    suspend fun resumeActivityWrite(): ActivityWriteResult = throw UnsupportedOperationException("Activity writes are unavailable")
+    suspend fun acknowledgeActivityWrite(): Unit = throw UnsupportedOperationException("Activity writes are unavailable")
 
     /**
      * Candidate matches for [query] with hidden calendars removed; empty when
@@ -145,3 +174,6 @@ class WriteFailedException(operation: String) :
 
 /** A "this and following" edit: [oldEventId] now ends where [newEventId] picks up. */
 data class SeriesSplit(val oldEventId: Long, val newEventId: Long)
+
+/** An EXDATE may represent either a deleted occurrence or an occurrence detached locally. */
+data class ActivitySeriesSafety(val hasExceptions: Boolean, val hasAdditionalDates: Boolean)

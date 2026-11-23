@@ -127,6 +127,8 @@ internal object EventDetailProjection {
         // Non-null on a modified-occurrence exception row; "no RRULE" alone
         // can't tell an exception from a master (#68).
         CalendarContract.Events.ORIGINAL_ID,
+        CalendarContract.Events.ORIGINAL_INSTANCE_TIME,
+        CalendarContract.Events.ORIGINAL_SYNC_ID,
     )
 
     const val IDX_EVENT_ID = 0
@@ -149,6 +151,8 @@ internal object EventDetailProjection {
     const val IDX_EVENT_COLOR_KEY = 17
     const val IDX_DURATION = 18
     const val IDX_ORIGINAL_ID = 19
+    const val IDX_ORIGINAL_INSTANCE_TIME = 20
+    const val IDX_ORIGINAL_SYNC_ID = 21
 }
 
 /**

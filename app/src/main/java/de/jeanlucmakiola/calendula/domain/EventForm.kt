@@ -50,6 +50,8 @@ data class EventForm(
      * those are kept verbatim until the user picks something else.
      */
     val rrule: String? = null,
+    /** Optional grouped weekly schedule being edited; not a provider column. */
+    val weeklySchedules: List<WeeklyActivitySchedule> = emptyList(),
     /**
      * The event's own colour, or null to inherit the calendar's colour.
      * [colorKey] is a `Colors.COLOR_KEY` from the calendar account's published
@@ -127,6 +129,8 @@ enum class EventFormProblem {
     EndBeforeStart,
     /** The recurrence's UNTIL date lies before the event's first day. */
     RecurrenceEndsBeforeStart,
+    InvalidWeeklySchedule,
+    UnsupportedScheduleRecurrence,
 }
 
 /**
@@ -302,6 +306,15 @@ fun EventForm.populatedFields(): Set<EventFormField> = buildSet {
  */
 fun EventForm.problems(deviceZone: TimeZone): Set<EventFormProblem> = buildSet {
     if (calendarId == null) add(EventFormProblem.NoCalendar)
+    if (weeklySchedules.isNotEmpty()) {
+        if (rrule != null && parseSimpleRecurrence(rrule, resolvedZone(deviceZone)) == null) {
+            add(EventFormProblem.UnsupportedScheduleRecurrence)
+        }
+        val allDays = weeklySchedules.flatMap { it.days }
+        if (isAllDay || weeklySchedules.any { it.days.isEmpty() || (!it.endsNextDay && it.end <= it.start) } ||
+            allDays.distinct().size != allDays.size
+        ) add(EventFormProblem.InvalidWeeklySchedule)
+    }
     val endsTooEarly = if (isAllDay) {
         end.date < start.date
     } else {
@@ -331,6 +344,7 @@ fun EventDetail.toDuplicateForm(canModify: Boolean, zone: TimeZone): EventForm =
         zone = zone,
     ).copy(
         rrule = null,
+        description = parseActivityGroupDescription(description.orEmpty()).text,
         calendarId = instance.calendarId.takeIf { canModify },
         status = status.forNewEvent(),
     )

@@ -65,6 +65,14 @@ has no database or sync code of its own.
   series*.
 - The repeat picker has presets and custom rules (interval, weekdays, end
   condition). Rules it can't show are kept as they are.
+- **Different times by day** adds weekday time overrides to an event. The
+  recurrence still chooses the dates, including its interval and end condition;
+  weekdays without an override use the event's default time. Add a time row,
+  select its weekdays, and choose its start/end times (including next-day ends).
+  Linked schedules can be edited together or individually. Their linkage and
+  settings travel in event notes through calendar sync.
+  Changes that would lose exceptions or cannot preserve the recurrence exactly
+  require review instead of silently changing occurrence dates.
 - If an event changed elsewhere while you were editing it, Calendula asks
   before saving over it.
 - Read-only calendars such as WebCal subscriptions and birthdays are detected

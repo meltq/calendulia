@@ -62,16 +62,25 @@ fun EventMoveHost(
     val use24Hour = LocalUse24HourFormat.current
 
     prompt?.let { pending ->
-        RecurringScopeDialog(
-            title = stringResource(
-                if (pending.resize) R.string.event_resize_recurring_title else R.string.event_move_recurring_title,
-            ),
-            onSelect = viewModel::moveWithScope,
-            onDismiss = viewModel::cancelScope,
-            allowSeries = !pending.occurrenceOnly,
-            reason = stringResource(R.string.event_move_occurrence_only)
-                .takeIf { pending.occurrenceOnly },
-        )
+        val title = stringResource(if (pending.resize) R.string.event_resize_recurring_title else R.string.event_move_recurring_title)
+        val reason = stringResource(R.string.event_move_occurrence_only).takeIf { pending.occurrenceOnly }
+        if (pending.isActivity) {
+            WeeklyActivityScopeDialog(
+                title = title,
+                onSelect = { scope, selectedOnly -> viewModel.moveWithScope(scope, selectedOnly) },
+                onDismiss = viewModel::cancelScope,
+                allowSeries = !pending.occurrenceOnly,
+                reason = reason,
+            )
+        } else {
+            RecurringScopeDialog(
+                title = title,
+                onSelect = { viewModel.moveWithScope(it) },
+                onDismiss = viewModel::cancelScope,
+                allowSeries = !pending.occurrenceOnly,
+                reason = reason,
+            )
+        }
     }
 
     val moved = outcome as? MoveOutcome.Moved
@@ -95,6 +104,8 @@ fun EventMoveHost(
         MoveOutcome.QueueFull -> stringResource(R.string.event_move_queue_full)
         MoveOutcome.BlockedSeriesEnd -> stringResource(R.string.event_move_blocked_series_end)
         MoveOutcome.BlockedCancelledSeries -> stringResource(R.string.event_move_blocked_cancelled_series)
+        MoveOutcome.ActivityUnsafe -> stringResource(R.string.weekly_activity_exceptions)
+        MoveOutcome.ActivityNeedsReview -> stringResource(R.string.weekly_recovery_title)
         MoveOutcome.Failed -> stringResource(R.string.event_move_failed)
     }
 

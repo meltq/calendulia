@@ -72,11 +72,17 @@ class CalendarPrefs @Inject constructor(
 
     suspend fun setLastUsedCalendarId(id: Long) = prefs.set(LAST_USED_CALENDAR, id)
 
+    /** A group write that needs completion or review after interruption. */
+    val pendingActivityWrite: Flow<String?> = prefs.flow(PENDING_ACTIVITY_WRITE)
+
+    suspend fun setPendingActivityWrite(value: String?) = prefs.set(PENDING_ACTIVITY_WRITE, value)
+
     private companion object {
         val HIDDEN_IDS = idSetPref("hidden_calendar_ids")
         val DISABLED_IDS = idSetPref("disabled_calendar_ids")
         val VISIBILITY_NOTICE = nullableBooleanPref("visibility_notice_pending")
         val LAST_USED_CALENDAR = nullableLongPref("last_used_calendar_id")
+        val PENDING_ACTIVITY_WRITE = nullableStringPref("pending_activity_write_v1")
     }
 }
 

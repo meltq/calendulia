@@ -2,6 +2,8 @@ package de.jeanlucmakiola.calendula.ui.common
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -9,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
 import de.jeanlucmakiola.calendula.R
 import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
 import de.jeanlucmakiola.floret.components.OptionCard
@@ -65,5 +68,42 @@ fun RecurringScopeDialog(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) }
         },
+    )
+}
+
+/** Scope chooser for an activity comprising multiple recurring series. */
+@Composable
+fun WeeklyActivityScopeDialog(
+    title: String,
+    onSelect: (RecurringWriteScope, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    allowOccurrence: Boolean = true,
+    allowSeries: Boolean = true,
+    reason: String? = null,
+    allowSelectedSchedule: Boolean = true,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                if (reason != null) Text(reason, style = MaterialTheme.typography.bodyMedium)
+                if (allowOccurrence) {
+                    OptionCard(
+                        label = stringResource(R.string.event_delete_option_occurrence),
+                        onClick = { onSelect(RecurringWriteScope.ThisEvent, false) },
+                    )
+                }
+                if (allowSeries) {
+                    OptionCard(label = stringResource(R.string.weekly_activity_following_all), onClick = { onSelect(RecurringWriteScope.ThisAndFollowing, false) })
+                    OptionCard(label = stringResource(R.string.weekly_activity_all_all), onClick = { onSelect(RecurringWriteScope.AllEvents, false) })
+                    if (allowSelectedSchedule) {
+                        OptionCard(label = stringResource(R.string.weekly_activity_following_one), onClick = { onSelect(RecurringWriteScope.ThisAndFollowing, true) })
+                        OptionCard(label = stringResource(R.string.weekly_activity_all_one), onClick = { onSelect(RecurringWriteScope.AllEvents, true) })
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.dialog_cancel)) } },
     )
 }

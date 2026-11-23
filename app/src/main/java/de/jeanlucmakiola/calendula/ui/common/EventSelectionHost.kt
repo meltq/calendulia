@@ -119,6 +119,7 @@ fun eventActionFailureMessage(failure: EventActionFailure?): String? = when (fai
     EventActionFailure.DeleteFailed -> stringResource(R.string.event_delete_failed)
     EventActionFailure.WriteDenied -> stringResource(R.string.event_delete_write_denied)
     EventActionFailure.Gone -> stringResource(R.string.event_move_gone)
+    EventActionFailure.ActivityUnsafe -> stringResource(R.string.weekly_activity_exceptions)
 }
 
 /** The delete confirmation a selected event's Delete brings up (#141). */
@@ -128,6 +129,11 @@ fun EventSelectionHost(host: ChromeHost, viewModel: EventActionsViewModel) {
     deletePrompt?.let { prompt ->
         DeleteEventDialog(
             isRecurring = prompt.isRecurring,
+            isActivity = prompt.isActivity,
+            onConfirmActivity = { writeScope, selectedOnly ->
+                host.selection?.takeIf { it.event == prompt.event }?.dismiss()
+                viewModel.confirmDelete(writeScope, selectedOnly)
+            },
             onConfirm = { writeScope ->
                 host.selection?.takeIf { it.event == prompt.event }?.dismiss()
                 viewModel.confirmDelete(writeScope)

@@ -41,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -81,6 +82,7 @@ import de.jeanlucmakiola.calendula.domain.AttendeeStatus
 import de.jeanlucmakiola.calendula.domain.AttendeeType
 import de.jeanlucmakiola.calendula.domain.Availability
 import de.jeanlucmakiola.calendula.domain.EventForm
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.EventStatus
 import de.jeanlucmakiola.calendula.domain.InlineStyle
@@ -177,6 +179,7 @@ fun EventDetailScreen(
 
     val deleteFailedMessage = stringResource(R.string.event_delete_failed)
     val writeDeniedMessage = stringResource(R.string.event_delete_write_denied)
+    val activityUnsafeMessage = stringResource(R.string.weekly_activity_exceptions)
     LaunchedEffect(deleteState) {
         when (deleteState) {
             DeleteUiState.Deleted -> {
@@ -190,6 +193,10 @@ fun EventDetailScreen(
             DeleteUiState.NeedsPermission -> {
                 viewModel.consumeDeleteResult()
                 snackbarHostState.showSnackbar(writeDeniedMessage)
+            }
+            DeleteUiState.ActivityUnsafe -> {
+                viewModel.consumeDeleteResult()
+                snackbarHostState.showSnackbar(activityUnsafeMessage, duration = SnackbarDuration.Long)
             }
             DeleteUiState.Idle, DeleteUiState.Deleting -> Unit
         }
@@ -279,8 +286,14 @@ fun EventDetailScreen(
 
     val loaded = state
     if (showDeleteDialog && loaded is EventDetailUiState.Success) {
+        val isActivity = parseActivityGroupDescription(loaded.detail.description.orEmpty()).groupId != null
         DeleteEventDialog(
-            isRecurring = !loaded.detail.rrule.isNullOrBlank(),
+            isRecurring = !loaded.detail.rrule.isNullOrBlank() || isActivity,
+            isActivity = isActivity,
+            onConfirmActivity = { scope, selectedOnly ->
+                showDeleteDialog = false
+                viewModel.delete(scope, selectedOnly)
+            },
             onConfirm = { scope ->
                 showDeleteDialog = false
                 viewModel.delete(scope)

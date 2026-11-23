@@ -15,6 +15,7 @@ import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
 import de.jeanlucmakiola.calendula.domain.atOccurrence
 import de.jeanlucmakiola.calendula.domain.toDuplicateForm
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.floret.android.stateWhileSubscribed
 import de.jeanlucmakiola.floret.di.IoDispatcher
 import kotlinx.coroutines.CoroutineDispatcher
@@ -31,10 +32,10 @@ import kotlin.coroutines.cancellation.CancellationException
 import javax.inject.Inject
 
 /** A delete waiting on its confirmation dialog. */
-data class DeletePrompt(val event: EventInstance, val isRecurring: Boolean)
+data class DeletePrompt(val event: EventInstance, val isRecurring: Boolean, val isActivity: Boolean = false)
 
 /** How an action on a selected event ended, when it has something to say. */
-enum class EventActionFailure { LoadFailed, ShareFailed, DeleteFailed, WriteDenied, Gone }
+enum class EventActionFailure { LoadFailed, ShareFailed, DeleteFailed, WriteDenied, Gone, ActivityUnsafe }
 
 /** Duplicate, share and delete for a selected event (#141), loading it on demand. */
 @HiltViewModel
@@ -79,20 +80,23 @@ class EventActionsViewModel @Inject constructor(
     fun requestDelete(event: EventInstance) {
         viewModelScope.launch {
             val detail = load(event) ?: return@launch
-            _deletePrompt.value = DeletePrompt(event, isRecurring = !detail.rrule.isNullOrBlank())
+            val activity = parseActivityGroupDescription(detail.description.orEmpty()).groupId != null
+            _deletePrompt.value = DeletePrompt(event, isRecurring = !detail.rrule.isNullOrBlank() || activity, isActivity = activity)
         }
     }
 
-    fun confirmDelete(scope: RecurringWriteScope) {
+    fun confirmDelete(scope: RecurringWriteScope, selectedScheduleOnly: Boolean = false) {
         val prompt = _deletePrompt.value ?: return
         _deletePrompt.value = null
         viewModelScope.launch {
             val event = prompt.event
-            _failure.value = when (repository.tryDeleteEvent(event.eventId, event.start.toEpochMilliseconds(), scope)) {
+            _failure.value = when (repository.tryDeleteEvent(event.eventId, event.start.toEpochMilliseconds(), scope, selectedScheduleOnly)) {
                 DeleteOutcome.Deleted -> null
                 DeleteOutcome.Gone -> EventActionFailure.Gone
                 DeleteOutcome.NeedsPermission -> EventActionFailure.WriteDenied
                 DeleteOutcome.Failed -> EventActionFailure.DeleteFailed
+                DeleteOutcome.ActivityUnsafe -> EventActionFailure.ActivityUnsafe
+                DeleteOutcome.ActivityNeedsReview -> null
             }
         }
     }

@@ -6,7 +6,15 @@ import de.jeanlucmakiola.calendula.data.calendar.FakeCalendarDataSource
 import de.jeanlucmakiola.calendula.domain.CalendarSource
 import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
 import de.jeanlucmakiola.calendula.domain.SearchCandidate
+import de.jeanlucmakiola.calendula.domain.EventDetail
+import de.jeanlucmakiola.calendula.domain.EventForm
+import de.jeanlucmakiola.calendula.domain.FormTime
+import de.jeanlucmakiola.calendula.domain.WeeklyActivitySchedule
+import de.jeanlucmakiola.calendula.domain.weeklyActivityForms
+import de.jeanlucmakiola.calendula.domain.startInstant
+import de.jeanlucmakiola.calendula.domain.endInstant
 import de.jeanlucmakiola.calendula.testEvent
+import de.jeanlucmakiola.calendula.testDetail
 import de.jeanlucmakiola.calendula.testPrefs
 import de.jeanlucmakiola.calendula.testRepository
 import de.jeanlucmakiola.calendula.testSettings
@@ -21,6 +29,11 @@ import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.time.Instant
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import java.util.UUID
 
 /**
  * Selecting search results and deleting the batch (#80): which repository call
@@ -54,7 +67,16 @@ class SearchViewModelTest {
         ),
     )
 
-    private fun viewModel(tempDir: Path, fake: FakeCalendarDataSource): SearchViewModel {
+    private fun viewModel(tempDir: Path, fake: FakeCalendarDataSource, details: Map<Long, EventDetail>? = null): SearchViewModel {
+        fake.eventDetailResult = { id ->
+            details?.get(id) ?: fake.searchResult("standup").firstOrNull { it.event.eventId == id }?.let { candidate ->
+                testDetail(
+                    instance = candidate.event,
+                    description = candidate.description,
+                    rrule = if (candidate.event.isRecurring) "FREQ=WEEKLY" else null,
+                )
+            }
+        }
         val repo = testRepository(
             fake, tempDir, dispatcher,
             prefs = testPrefs(tempDir, CoroutineScope(dispatcher)),
@@ -64,6 +86,44 @@ class SearchViewModelTest {
     }
 
     private fun CoroutineScope.activate(vm: SearchViewModel): Job = launch { vm.state.collect {} }
+
+    @Test
+    fun `a selected group is deleted once even when multiple members match search`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val seed = EventForm(
+            calendarId = 1, title = "Standup",
+            start = FormTime(LocalDateTime(2026, 11, 23, 22, 0)),
+            end = FormTime(LocalDateTime(2026, 11, 23, 22, 30)),
+        )
+        val forms = weeklyActivityForms(seed, listOf(
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(22, 0), LocalTime(22, 30)),
+            WeeklyActivitySchedule(setOf(DayOfWeek.SATURDAY), LocalTime(23, 0), LocalTime(23, 30)),
+        ), UUID.randomUUID(), zone = TimeZone.UTC)
+        val details = forms.mapIndexed { index, form ->
+            val id = index + 1L
+            id to testDetail(
+                instance = testEvent(
+                    id = id, calendarId = 1L, title = form.title, isRecurring = true,
+                    start = form.startInstant(TimeZone.UTC), end = form.endInstant(TimeZone.UTC),
+                ),
+                description = form.description, rrule = form.rrule, eventTimezone = "UTC",
+            )
+        }.toMap()
+        val fake = FakeCalendarDataSource().apply {
+            calendarsResult = listOf(cal(1L))
+            searchResult = { details.values.map { SearchCandidate(it.instance, it.description) } }
+            activityGroupMembersResult = { _, _ -> listOf(1, 2) }
+        }
+        val vm = viewModel(tempDir, fake, details)
+        val job = activate(vm)
+        vm.setQuery("standup")
+        advanceUntilIdle()
+        vm.selectAll()
+        vm.deleteSelected(RecurringWriteScope.AllEvents)
+        advanceUntilIdle()
+        assertThat(fake.deletedEventIds).containsExactly(1L, 2L)
+        assertThat(vm.deleteState.value).isEqualTo(BulkDeleteUiState.Done(deleted = 2, failed = 0))
+        job.cancel()
+    }
 
     @Test
     fun `a batch of one-offs deletes each event whole`(@TempDir tempDir: Path) =

@@ -13,6 +13,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -105,6 +106,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -125,6 +129,10 @@ import de.jeanlucmakiola.calendula.domain.CalendarSource
 import de.jeanlucmakiola.calendula.domain.EventAttendee
 import de.jeanlucmakiola.calendula.domain.EventColorOption
 import de.jeanlucmakiola.calendula.domain.EventForm
+import de.jeanlucmakiola.calendula.domain.WeeklyActivitySchedule
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
+import de.jeanlucmakiola.calendula.data.calendar.ActivityWriteProgress
+import de.jeanlucmakiola.calendula.data.calendar.ActivityWriteStepKind
 import de.jeanlucmakiola.calendula.domain.startInstant
 import de.jeanlucmakiola.calendula.domain.endInstant
 import de.jeanlucmakiola.calendula.domain.resolvedZone
@@ -133,6 +141,7 @@ import de.jeanlucmakiola.calendula.domain.EventFormField
 import de.jeanlucmakiola.calendula.domain.zoneDescriptor
 import de.jeanlucmakiola.calendula.domain.timeZoneOptionOf
 import de.jeanlucmakiola.calendula.domain.EventFormProblem
+import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
 import de.jeanlucmakiola.calendula.domain.RecurrenceEnd
 import de.jeanlucmakiola.calendula.domain.RecurrenceFreq
 import de.jeanlucmakiola.calendula.domain.SimpleRecurrence
@@ -144,6 +153,7 @@ import de.jeanlucmakiola.floret.identity.expandEnter
 import de.jeanlucmakiola.floret.identity.predictiveBack
 import de.jeanlucmakiola.calendula.data.calendar.CalendarColorPalette
 import de.jeanlucmakiola.calendula.ui.common.RecurringScopeDialog
+import de.jeanlucmakiola.calendula.ui.common.WeeklyActivityScopeDialog
 import de.jeanlucmakiola.calendula.ui.common.CalendarPickerGroups
 import de.jeanlucmakiola.calendula.ui.common.CalendarDatePickerDialog
 import de.jeanlucmakiola.calendula.ui.common.ColorSwatchRow
@@ -441,6 +451,11 @@ fun EventEditScreen(
     if (showDeleteDialog && recurs != null) {
         DeleteEventDialog(
             isRecurring = recurs,
+            isActivity = state?.isWeeklyActivity == true,
+            onConfirmActivity = { deleteScope, selectedOnly ->
+                showDeleteDialog = false
+                viewModel.delete(deleteScope, selectedOnly)
+            },
             onConfirm = { deleteScope ->
                 showDeleteDialog = false
                 viewModel.delete(deleteScope)
@@ -452,13 +467,39 @@ fun EventEditScreen(
     if (state?.saveState == SaveUiState.AwaitingScope) {
         // A changed rule rules out the single occurrence — an exception row
         // can't carry its own rule.
-        RecurringScopeDialog(
-            title = stringResource(R.string.event_edit_recurring_title),
-            onSelect = viewModel::saveWithScope,
-            onDismiss = viewModel::consumeSaveResult,
-            allowOccurrence = state?.recurrenceChanged != true,
+        if (state?.isWeeklyActivity == true) {
+            WeeklyActivityScopeDialog(
+                title = stringResource(R.string.event_edit_recurring_title),
+                allowOccurrence = state?.weeklyScheduleChanged != true && state?.recurrenceChanged != true,
+                allowSelectedSchedule = state?.weeklySharedFieldsChanged != true && state?.weeklyOtherSchedulesChanged != true,
+                onSelect = { scope, selected -> viewModel.saveWithScope(scope, selected) },
+                onDismiss = viewModel::consumeSaveResult,
+            )
+        } else {
+            RecurringScopeDialog(
+                title = stringResource(R.string.event_edit_recurring_title),
+                onSelect = { viewModel.saveWithScope(it) },
+                onDismiss = viewModel::consumeSaveResult,
+                allowOccurrence = state?.recurrenceChanged != true,
+            )
+        }
+    }
+
+    (state?.saveState as? SaveUiState.ActivityProblem)?.let { problem ->
+        val message = when (problem.issue) {
+            ActivityEditIssue.Changed -> R.string.weekly_activity_changed
+            ActivityEditIssue.Exceptions -> R.string.weekly_activity_exceptions
+            ActivityEditIssue.Unsupported -> R.string.weekly_activity_unsupported
+            ActivityEditIssue.RecoveryUnavailable -> R.string.weekly_activity_recovery_unavailable
+        }
+        AlertDialog(
+            onDismissRequest = viewModel::consumeSaveResult,
+            title = { Text(stringResource(R.string.weekly_activity_problem_title)) },
+            text = { Text(stringResource(message)) },
+            confirmButton = { TextButton(onClick = viewModel::consumeSaveResult) { Text(stringResource(R.string.dialog_ok)) } },
         )
     }
+
 
     // The event changed externally (sync) while the form was open (v2.0).
     if (state?.saveState is SaveUiState.AwaitingConflict) {
@@ -739,6 +780,22 @@ private fun EventEditContent(
     val locked = state.isManaged
     var picker by remember { mutableStateOf<PickerTarget?>(null) }
     var sheet by rememberSaveable { mutableStateOf<EditSheet?>(null) }
+    var confirmUnlink by remember { mutableStateOf(false) }
+    val requestUnlink = rememberWriteAction { confirmUnlink = true }
+
+    if (confirmUnlink) {
+        AlertDialog(
+            onDismissRequest = { confirmUnlink = false },
+            title = { Text(stringResource(R.string.weekly_activity_unlink_title)) },
+            text = { Text(stringResource(R.string.weekly_activity_unlink_warning)) },
+            confirmButton = {
+                TextButton(onClick = { confirmUnlink = false; viewModel.unlinkActivity() }) {
+                    Text(stringResource(R.string.weekly_activity_unlink))
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnlink = false }) { Text(stringResource(R.string.dialog_cancel)) } },
+        )
+    }
 
     // Pick a guest from contacts: a one-shot system picker returning the chosen
     // email row (email + display name). No READ_CONTACTS — the result Intent
@@ -815,6 +872,23 @@ private fun EventEditContent(
             onPick = { picker = it },
         )
 
+        if (!form.isAllDay && (!state.isEditing || (state.isWeeklyActivity && !state.weeklyActivityConflict))) {
+            Spacer(Modifier.height(gap))
+            WeeklyScheduleEditor(
+                form, firstDayOfWeek, locale, EventFormProblem.InvalidWeeklySchedule in state.problems,
+                isExisting = state.isEditing, onChange = viewModel::setWeeklySchedules,
+            )
+            if (EventFormProblem.UnsupportedScheduleRecurrence in state.problems) {
+                Text(stringResource(R.string.weekly_schedule_unsupported_recurrence), color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        if (state.weeklyActivityConflict) {
+            Spacer(Modifier.height(gap))
+            Text(stringResource(R.string.weekly_activity_changed), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = requestUnlink) { Text(stringResource(R.string.weekly_activity_unlink)) }
+        }
+
         Spacer(Modifier.height(gap))
 
         // Calendar card — tap anywhere to pick the target calendar. Picking a
@@ -825,7 +899,7 @@ private fun EventEditContent(
             calendar = selectedCalendar,
             accent = accent,
             onClick = { sheet = EditSheet.Calendar }
-                .takeIf { state.calendars.isNotEmpty() && !state.isManaged },
+                .takeIf { state.calendars.isNotEmpty() && !state.isManaged && !state.weeklyActivityConflict },
         )
 
         // Optional sections: which ones render by default is a setting; the
@@ -862,7 +936,7 @@ private fun EventEditContent(
                 iconTopPadding = ((firstLineHeight() - 24.dp) / 2).coerceAtLeast(0.dp),
             ) {
                 InlineTextField(
-                    value = form.description,
+                    value = parseActivityGroupDescription(form.description).text,
                     onValueChange = viewModel::setDescription,
                     placeholder = stringResource(R.string.event_detail_description),
                     singleLine = false,
@@ -880,7 +954,7 @@ private fun EventEditContent(
             )
         }
 
-        OptionalFormSection(visible = EventFormField.Recurrence in state.visibleFields) {
+        OptionalFormSection(visible = EventFormField.Recurrence in state.visibleFields && (form.weeklySchedules.isEmpty() || state.isRecurrenceAwareActivity || !state.isEditing)) {
             Spacer(Modifier.height(gap))
             RecurrenceCard(
                 state = state,
@@ -1001,6 +1075,138 @@ private fun EventEditContent(
     }
 }
 
+@Composable
+private fun WeeklyScheduleEditor(
+    form: EventForm,
+    firstDay: DayOfWeek,
+    locale: Locale,
+    invalid: Boolean,
+    isExisting: Boolean,
+    onChange: (List<WeeklyActivitySchedule>) -> Unit,
+) {
+    val rows = form.weeklySchedules
+    val use24Hour = LocalUse24HourFormat.current
+    var picking by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.weekly_schedule_title), modifier = Modifier.weight(1f))
+            if (!isExisting) {
+                Switch(checked = rows.isNotEmpty(), onCheckedChange = { enabled ->
+                    onChange(if (enabled) listOf(WeeklyActivitySchedule(
+                        DayOfWeek.entries.toSet(), form.start.time, form.end.time,
+                        form.end.date > form.start.date,
+                    )) else emptyList())
+                })
+            }
+        }
+        if (invalid) Text(stringResource(R.string.weekly_schedule_invalid), color = MaterialTheme.colorScheme.error)
+        rows.forEachIndexed { index, row ->
+            WeekdayToggleRow(
+                selected = row.days,
+                onToggle = { day ->
+                    onChange(rows.mapIndexed { i, value ->
+                        value.copy(days = when {
+                            i == index && day in value.days -> value.days - day
+                            i == index -> value.days + day
+                            else -> value.days - day
+                        })
+                    })
+                },
+                locale = locale,
+                firstDay = firstDay,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { picking = index to true }) {
+                    Text(formatTimeOfDay(row.start.hour, row.start.minute, use24Hour, locale))
+                }
+                Text("–")
+                TextButton(onClick = { picking = index to false }) {
+                    Text(formatTimeOfDay(row.end.hour, row.end.minute, use24Hour, locale))
+                }
+                Spacer(Modifier.weight(1f))
+                if (rows.size > 1) {
+                    IconButton(onClick = { onChange(rows.filterIndexed { i, _ -> i != index }) }) {
+                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.weekly_schedule_remove))
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.weekly_schedule_next_day), modifier = Modifier.weight(1f))
+                Switch(checked = row.endsNextDay, onCheckedChange = { next ->
+                    onChange(rows.mapIndexed { i, value -> if (i == index) value.copy(endsNextDay = next) else value })
+                })
+            }
+        }
+        if (rows.isNotEmpty() && rows.size < 7) {
+            TextButton(onClick = {
+                onChange(rows + WeeklyActivitySchedule(emptySet(), form.start.time, form.end.time))
+            }) { Text(stringResource(R.string.weekly_schedule_add)) }
+        }
+    }
+    picking?.let { (index, start) ->
+        val row = rows.getOrNull(index)
+        if (row != null) TimePickerAlert(
+            initial = if (start) row.start else row.end,
+            onConfirm = { time ->
+                onChange(rows.mapIndexed { i, value ->
+                    if (i != index) value else if (start) value.copy(start = time) else value.copy(end = time)
+                })
+                picking = null
+            },
+            onDismiss = { picking = null },
+        )
+    }
+}
+
+@Composable
+internal fun ActivityRecoveryDialog(
+    progress: ActivityWriteProgress,
+    retryFailed: Boolean = false,
+    onRetry: () -> Unit,
+    onReviewLater: () -> Unit,
+    onAcknowledge: () -> Unit,
+) {
+    var confirming by remember { mutableStateOf(false) }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text(stringResource(R.string.weekly_recovery_forget_title)) },
+            text = { Text(stringResource(R.string.weekly_recovery_forget_warning)) },
+            confirmButton = { TextButton(onClick = onAcknowledge) { Text(stringResource(R.string.weekly_recovery_forget)) } },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text(stringResource(R.string.dialog_cancel)) } },
+        )
+    } else {
+        AlertDialog(
+            onDismissRequest = onReviewLater,
+            title = { Text(stringResource(R.string.weekly_recovery_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.weekly_recovery_description, progress.completed, progress.total))
+                    if (retryFailed) Text(stringResource(R.string.weekly_recovery_retry_failed), color = MaterialTheme.colorScheme.error)
+                    progress.steps.forEachIndexed { index, step ->
+                        val status = when {
+                            index < progress.completed -> R.string.weekly_recovery_completed
+                            index == progress.completed && progress.inFlight -> R.string.weekly_recovery_uncertain
+                            else -> R.string.weekly_recovery_pending
+                        }
+                        val action = when (step.kind) {
+                            ActivityWriteStepKind.Create -> R.string.weekly_recovery_create
+                            ActivityWriteStepKind.Update -> R.string.weekly_recovery_update
+                            ActivityWriteStepKind.Truncate -> R.string.weekly_recovery_truncate
+                            ActivityWriteStepKind.Delete -> R.string.weekly_recovery_delete
+                            ActivityWriteStepKind.Move -> R.string.weekly_recovery_move
+                        }
+                        Text(stringResource(R.string.weekly_recovery_step, stringResource(status), stringResource(action), step.start))
+                    }
+                    TextButton(onClick = { confirming = true }) { Text(stringResource(R.string.weekly_recovery_reviewed)) }
+                }
+            },
+            confirmButton = { TextButton(onClick = onRetry) { Text(stringResource(R.string.weekly_recovery_retry)) } },
+            dismissButton = { TextButton(onClick = onReviewLater) { Text(stringResource(R.string.weekly_recovery_later)) } },
+        )
+    }
+}
+
 /**
  * The borderless title over the accent bar, mirroring the detail screen's title
  * instead of a boxed Material text field. Locked events say which calendar owns
@@ -1098,7 +1304,7 @@ private fun WhenCard(
                 Switch(
                     checked = form.isAllDay,
                     onCheckedChange = onAllDayChange,
-                    enabled = !locked,
+                    enabled = !locked && form.weeklySchedules.isEmpty(),
                 )
             }
         },
@@ -2002,7 +2208,10 @@ private fun WeekdayToggleRow(
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 },
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(36.dp).semantics(mergeDescendants = true) {
+                    contentDescription = day.toJavaDayOfWeek().getDisplayName(JavaTextStyle.FULL, locale)
+                    this.selected = isSelected
+                },
             ) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                     Text(
@@ -2500,16 +2709,8 @@ private fun ScheduleRow(
         isError -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.primary
     }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
+    @Composable
+    fun DateAndTime() {
         Text(
             text = dateFormat.format(dateTime.date.toJavaLocalDate()),
             style = MaterialTheme.typography.titleMedium,
@@ -2530,6 +2731,25 @@ private fun ScheduleRow(
                     .clickable(enabled = enabled, onClick = onTimeClick)
                     .padding(vertical = 8.dp, horizontal = 6.dp),
             )
+        }
+    }
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        if (maxWidth < 260.dp) {
+            Column {
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) { DateAndTime() }
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                DateAndTime()
+            }
         }
     }
 }

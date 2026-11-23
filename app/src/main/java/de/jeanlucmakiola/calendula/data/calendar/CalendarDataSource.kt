@@ -77,6 +77,20 @@ interface CalendarDataSource {
      */
     fun searchEvents(query: String): List<SearchCandidate>
 
+    /** Master events in a calendar carrying the exact activity marker. */
+    fun activityGroupMembers(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        throw UnsupportedOperationException("Activity group lookup is unavailable")
+
+    /** Standalone modified occurrences of this activity, linked by their marker. */
+    fun activityDetachedOccurrences(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        throw UnsupportedOperationException("Activity occurrence lookup is unavailable")
+
+    fun activityExceptionRows(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        throw UnsupportedOperationException("Activity exception lookup is unavailable")
+
+    fun activitySeriesSafety(eventId: Long): ActivitySeriesSafety =
+        throw UnsupportedOperationException("Activity exception inspection is unavailable")
+
     /**
      * The event-colour palette the calendar's account publishes
      * (`CalendarContract.Colors`, `TYPE_EVENT`), every key in provider order.
@@ -626,6 +640,79 @@ class AndroidCalendarDataSource @Inject constructor(
         )?.use { c -> c.mapRowsNotNull { toEventInstance() } } ?: emptyList()
     }
 
+    override fun activityGroupMembers(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        activityMarkedRows(calendarId, groupId, detached = false)
+
+    override fun activityDetachedOccurrences(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        activityMarkedRows(calendarId, groupId, detached = true)
+
+    override fun activityExceptionRows(calendarId: Long, groupId: java.util.UUID): List<Long> {
+        val selection = "${CalendarContract.Events.CALENDAR_ID} = ? AND " +
+            "${CalendarContract.Events.DELETED} = 0 AND " +
+            "(${CalendarContract.Events.ORIGINAL_ID} IS NOT NULL OR ${CalendarContract.Events.ORIGINAL_SYNC_ID} IS NOT NULL) AND " +
+            "${CalendarContract.Events.DESCRIPTION} LIKE ?"
+        return resolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            arrayOf(CalendarContract.Events._ID, CalendarContract.Events.DESCRIPTION),
+            selection, arrayOf(calendarId.toString(), "%$groupId%"), null,
+        )?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val parsed = de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription(cursor.getString(1).orEmpty())
+                    if (parsed.groupId == groupId) add(cursor.getLong(0))
+                }
+            }
+        } ?: throw WriteFailedException("query activity exception rows in calendar id=$calendarId")
+    }
+
+    private fun activityMarkedRows(calendarId: Long, groupId: java.util.UUID, detached: Boolean): List<Long> {
+        val selection = "${CalendarContract.Events.CALENDAR_ID} = ? AND " +
+            "${CalendarContract.Events.DELETED} = 0 AND " +
+            "${CalendarContract.Events.ORIGINAL_ID} IS NULL AND " +
+            "${CalendarContract.Events.ORIGINAL_SYNC_ID} IS NULL AND " +
+            "${CalendarContract.Events.DESCRIPTION} LIKE ?"
+        return resolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            arrayOf(CalendarContract.Events._ID, CalendarContract.Events.DESCRIPTION),
+            selection, arrayOf(calendarId.toString(), "%$groupId%"), null,
+        )?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val description = cursor.getString(1).orEmpty()
+                    val parsed = de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription(description)
+                    if (parsed.groupId == groupId && (parsed.originalOccurrenceMillis != null) == detached) {
+                        add(cursor.getLong(0))
+                    }
+                }
+            }
+        } ?: throw WriteFailedException("query activity group in calendar id=$calendarId")
+    }
+
+    override fun activitySeriesSafety(eventId: Long): ActivitySeriesSafety {
+        val row = querySeriesRow(eventId)
+        val exceptionSelection = if (row.syncId == null) {
+            "${CalendarContract.Events.ORIGINAL_ID} = ?"
+        } else {
+            "(${CalendarContract.Events.ORIGINAL_ID} = ? OR " +
+                "(${CalendarContract.Events.ORIGINAL_SYNC_ID} = ? AND ${CalendarContract.Events.CALENDAR_ID} = ?))"
+        }
+        val args = if (row.syncId == null) arrayOf(eventId.toString()) else {
+            arrayOf(eventId.toString(), row.syncId, row.calendarId.toString())
+        }
+        val hasExceptionRows = resolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            arrayOf(CalendarContract.Events._ID),
+            "$exceptionSelection AND ${CalendarContract.Events.DELETED} = 0",
+            args,
+            null,
+        )?.use { it.moveToFirst() }
+            ?: throw WriteFailedException("query activity exceptions for event id=$eventId")
+        return ActivitySeriesSafety(
+            hasExceptions = hasExceptionRows || !row.exdate.isNullOrBlank(),
+            hasAdditionalDates = !row.rdate.isNullOrBlank(),
+        )
+    }
+
     override fun searchEvents(query: String): List<SearchCandidate> {
         ensureObserversRegistered()
         val tokens = EventSearch.tokenize(query).take(MAX_SEARCH_TOKENS)
@@ -673,10 +760,16 @@ class AndroidCalendarDataSource @Inject constructor(
                 }
                 // The raw title, so matching can't catch on the placeholder an
                 // untitled event is drawn with.
+                val activity = de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription(description.orEmpty())
                 out += SearchCandidate(
-                    event = event,
-                    description = description,
+                    event = if (activity.groupId != null) {
+                        event.copy(isRecurring = true)
+                    } else {
+                        event
+                    },
+                    description = description?.let { activity.text },
                     title = reader.getString(SearchProjection.IDX_TITLE),
+                    isActivity = activity.groupId != null,
                 )
             }
             out
@@ -1064,7 +1157,7 @@ class AndroidCalendarDataSource @Inject constructor(
         try {
             copyReminderRows(fromEventId = eventId, toEventId = newEventId)
             insertAttendees(newEventId, editableAttendees(eventId))
-            copyExceptions(eventId, newEventId, targetCalendarId, allDayReminderTimeMinutes, detached)
+            copyExceptions(eventId, newEventId, targetCalendarId, allDayReminderTimeMinutes, detached, master.event.description)
             // Apply the user's field edits exactly as a same-calendar "all
             // events" save would: the moved master carries the source's values,
             // so the dirty diff against [original] writes only what changed
@@ -1152,6 +1245,7 @@ class AndroidCalendarDataSource @Inject constructor(
         targetCalendarId: Long,
         allDayReminderTimeMinutes: Int,
         detached: MutableList<Long>,
+        parentDescription: String?,
     ) {
         val exceptions = queryExceptionRows(fromEventId)
         if (exceptions.isEmpty()) return
@@ -1162,32 +1256,50 @@ class AndroidCalendarDataSource @Inject constructor(
             val endMillis = ex.dtEndMillis ?: (ex.dtStartMillis + parseRfc2445DurationMillis(ex.duration))
             val form = detail.toEditForm(ex.dtStartMillis, endMillis, zone)
                 .copy(calendarId = targetCalendarId, colorKey = null)
-                .toDetachedOccurrence()
-            detached += insertEvent(form, allDayReminderTimeMinutes)
+            val parentMarker = de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription(parentDescription.orEmpty()).marker
+            val notes = de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription(form.description).text
+            val linked = if (parentMarker == null) form else form.copy(
+                description = de.jeanlucmakiola.calendula.domain.activityGroupDescription(notes, parentMarker),
+            )
+            val detachedForm = linked
+                .toDetachedOccurrence(ex.originalInstanceMillis)
+            detached += insertEvent(detachedForm, allDayReminderTimeMinutes)
         }
         val values = querySeriesRow(toEventId).exdateValues(exceptions.map { it.originalInstanceMillis })
         updateEventRow(toEventId, values, "exdate moved exceptions event id=$toEventId")
     }
 
     /** The series' exception rows (modified + cancelled), oldest occurrence first. */
-    private fun queryExceptionRows(seriesEventId: Long): List<ExceptionRowSnapshot> = resolver.query(
-        CalendarContract.Events.CONTENT_URI,
-        ExceptionProjection.COLUMNS,
-        "${CalendarContract.Events.ORIGINAL_ID} = ? AND ${CalendarContract.Events.DELETED} = 0",
-        arrayOf(seriesEventId.toString()),
-        CalendarContract.Events.ORIGINAL_INSTANCE_TIME + " ASC",
-    )?.use { c ->
-        c.mapRows {
-            ExceptionRowSnapshot(
-                exceptionEventId = getLong(ExceptionProjection.IDX_ID),
-                originalInstanceMillis = getLong(ExceptionProjection.IDX_ORIGINAL_INSTANCE_TIME),
-                isCancelled = getIntOrNull(ExceptionProjection.IDX_STATUS) == CalendarContract.Events.STATUS_CANCELED,
-                dtStartMillis = getLong(ExceptionProjection.IDX_DTSTART),
-                dtEndMillis = getLongOrNull(ExceptionProjection.IDX_DTEND),
-                duration = getString(ExceptionProjection.IDX_DURATION),
-            )
+    private fun queryExceptionRows(seriesEventId: Long): List<ExceptionRowSnapshot> {
+        val row = querySeriesRow(seriesEventId)
+        val match = if (row.syncId == null) {
+            "${CalendarContract.Events.ORIGINAL_ID} = ?"
+        } else {
+            "(${CalendarContract.Events.ORIGINAL_ID} = ? OR " +
+                "(${CalendarContract.Events.ORIGINAL_SYNC_ID} = ? AND ${CalendarContract.Events.CALENDAR_ID} = ?))"
         }
-    } ?: emptyList()
+        val args = if (row.syncId == null) arrayOf(seriesEventId.toString()) else {
+            arrayOf(seriesEventId.toString(), row.syncId, row.calendarId.toString())
+        }
+        return resolver.query(
+            CalendarContract.Events.CONTENT_URI,
+            ExceptionProjection.COLUMNS,
+            "$match AND ${CalendarContract.Events.DELETED} = 0",
+            args,
+            CalendarContract.Events.ORIGINAL_INSTANCE_TIME + " ASC",
+        )?.use { c ->
+            c.mapRows {
+                ExceptionRowSnapshot(
+                    exceptionEventId = getLong(ExceptionProjection.IDX_ID),
+                    originalInstanceMillis = getLong(ExceptionProjection.IDX_ORIGINAL_INSTANCE_TIME),
+                    isCancelled = getIntOrNull(ExceptionProjection.IDX_STATUS) == CalendarContract.Events.STATUS_CANCELED,
+                    dtStartMillis = getLong(ExceptionProjection.IDX_DTSTART),
+                    dtEndMillis = getLongOrNull(ExceptionProjection.IDX_DTEND),
+                    duration = getString(ExceptionProjection.IDX_DURATION),
+                )
+            }
+        } ?: throw WriteFailedException("query exceptions for event id=$seriesEventId")
+    }
 
     override fun updateOccurrence(
         eventId: Long,
@@ -1274,7 +1386,7 @@ class AndroidCalendarDataSource @Inject constructor(
         // Reminders, guests and colour come along like any new event, and so does
         // a fresh UID — the detached row is a separate event now, and sharing the
         // parent's would collide with it in .ics restore dedup.
-        val detachedId = insertEvent(form.toDetachedOccurrence(), allDayReminderTimeMinutes)
+        val detachedId = insertEvent(form.toDetachedOccurrence(beginMillis), allDayReminderTimeMinutes)
         // Rows touched, not occurrences excluded — 1 whenever the series row still
         // exists. It catches the row disappearing under us, not an EXDATE the
         // provider's expansion fails to match.
@@ -1413,6 +1525,9 @@ class AndroidCalendarDataSource @Inject constructor(
             CalendarContract.Events._SYNC_ID,
             CalendarContract.Events.EXDATE,
             CalendarContract.Events.RDATE,
+            CalendarContract.Events.CALENDAR_ID,
+            CalendarContract.Events.ORIGINAL_ID,
+            CalendarContract.Events.ORIGINAL_SYNC_ID,
         ),
         null, null, null,
     )?.use { c ->
@@ -1426,6 +1541,9 @@ class AndroidCalendarDataSource @Inject constructor(
                 syncId = c.getString(5),
                 exdate = c.getString(6),
                 rdate = c.getString(7),
+                calendarId = c.getLong(8),
+                originalId = if (c.isNull(9)) null else c.getLong(9),
+                originalSyncId = c.getString(10),
             )
         } else {
             null
@@ -1442,6 +1560,9 @@ class AndroidCalendarDataSource @Inject constructor(
         val syncId: String? = null,
         val exdate: String? = null,
         val rdate: String? = null,
+        val calendarId: Long = 0L,
+        val originalId: Long? = null,
+        val originalSyncId: String? = null,
     ) {
         /**
          * Whether this row expands into more than itself. RDATE counts as much as
@@ -1658,6 +1779,17 @@ class AndroidCalendarDataSource @Inject constructor(
 
     override fun deleteOccurrence(eventId: Long, beginMillis: Long) {
         val row = querySeriesRow(eventId)
+        if (row.originalId != null || !row.originalSyncId.isNullOrBlank()) {
+            // Removing an existing modified exception would resurrect its
+            // original occurrence. Keep the link and turn it into a cancelled
+            // exception instead.
+            updateEventRow(
+                eventId,
+                mapOf(CalendarContract.Events.STATUS to CalendarContract.Events.STATUS_CANCELED),
+                "cancel modified occurrence event id=$eventId",
+            )
+            return
+        }
         // Not a series, so the row *is* the event: an exclusion would put a
         // recurrence set on a one-off, an exception would leave an orphan.
         if (!row.recurs) {

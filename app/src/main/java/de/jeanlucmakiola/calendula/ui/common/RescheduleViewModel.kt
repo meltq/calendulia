@@ -6,6 +6,11 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import de.jeanlucmakiola.calendula.data.time.ZoneSource
 import de.jeanlucmakiola.calendula.data.calendar.CalendarRepository
 import de.jeanlucmakiola.calendula.data.calendar.NoSuchEventException
+import de.jeanlucmakiola.calendula.data.calendar.ActivityGroupEditException
+import de.jeanlucmakiola.calendula.data.calendar.ActivityWriteResult
+import de.jeanlucmakiola.calendula.data.calendar.LoadedWeeklyActivity
+import de.jeanlucmakiola.calendula.data.calendar.loadWeeklyActivity
+import de.jeanlucmakiola.calendula.data.calendar.updateWeeklyActivity
 import de.jeanlucmakiola.calendula.domain.canSaveApartFromSeries
 import de.jeanlucmakiola.calendula.domain.EventDetail
 import de.jeanlucmakiola.calendula.domain.EventForm
@@ -23,6 +28,8 @@ import de.jeanlucmakiola.calendula.domain.resolvedZone
 import de.jeanlucmakiola.calendula.domain.shiftedByDays
 import de.jeanlucmakiola.calendula.domain.shiftedTo
 import de.jeanlucmakiola.calendula.domain.toEditForm
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
+import de.jeanlucmakiola.calendula.domain.shiftWeeklySchedules
 import de.jeanlucmakiola.floret.android.stateWhileSubscribed
 import de.jeanlucmakiola.floret.di.IoDispatcher
 import kotlinx.coroutines.CoroutineDispatcher
@@ -97,7 +104,7 @@ data class MoveRequest(
  * re-derive (`BYDAY=MO,WE`, `2TH`, …), or the shift wouldn't carry the anchor
  * across the same midnights the occurrence crossed.
  */
-data class MoveScopePrompt(val occurrenceOnly: Boolean, val resize: Boolean = false)
+data class MoveScopePrompt(val occurrenceOnly: Boolean, val resize: Boolean = false, val isActivity: Boolean = false)
 
 /** The inverse of a completed move, for the undo action. */
 data class MoveUndo(
@@ -155,6 +162,9 @@ sealed interface MoveOutcome {
      * days it falls on (#388).
      */
     data object BlockedCancelledSeries : MoveOutcome
+
+    data object ActivityUnsafe : MoveOutcome
+    data object ActivityNeedsReview : MoveOutcome
 
     data object Failed : MoveOutcome
 }
@@ -257,6 +267,9 @@ class RescheduleViewModel @Inject constructor(
         val canRealign: Boolean,
         /** The series row's DTSTART date after the move — what its `UNTIL` must clear. */
         val newAnchorDate: LocalDate,
+        val detail: EventDetail,
+        val activity: LoadedWeeklyActivity,
+        val zone: TimeZone,
     ) {
         /** A timed event's new length, rather than an all-day one dragged into the grid. */
         val isResize: Boolean get() = request.target is MoveTarget.Span && !original.isAllDay
@@ -311,20 +324,21 @@ class RescheduleViewModel @Inject constructor(
                 _scopePrompt.value = MoveScopePrompt(
                     occurrenceOnly = !prepared.canRealign,
                     resize = prepared.isResize,
+                    isActivity = prepared.activity !is LoadedWeeklyActivity.NotGrouped,
                 )
             }
         }
     }
 
     /** Answer the scope dialog. */
-    fun moveWithScope(scope: RecurringWriteScope) {
+    fun moveWithScope(scope: RecurringWriteScope, selectedScheduleOnly: Boolean = false) {
         val prepared = pending ?: return
         // Guard against the dialog ever offering a scope the rule can't carry.
         if (!prepared.canRealign && scope != RecurringWriteScope.ThisEvent) return
         pending = null
         _scopePrompt.value = null
         viewModelScope.launch {
-            settle(prepared.request.token, write(prepared, scope))
+            settle(prepared.request.token, write(prepared, scope, selectedScheduleOnly))
         }
     }
 
@@ -446,6 +460,14 @@ class RescheduleViewModel @Inject constructor(
             report(MoveOutcome.Failed)
             return null
         }
+        val activity = try {
+            repository.loadWeeklyActivity(detail, zone)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            report(MoveOutcome.Failed)
+            return null
+        }
         // The drop carries the times the grid drew, which an earlier write may
         // have moved on since (#494).
         val request = if (detail.rrule == null || detail.isException) {
@@ -474,14 +496,16 @@ class RescheduleViewModel @Inject constructor(
         }
 
         // An exception row stands alone whatever rule a sync adapter left on it.
-        val isRecurring = original.rrule != null && !detail.isException
+        val isRecurring = activity !is LoadedWeeklyActivity.NotGrouped || (original.rrule != null && !detail.isException)
         val movedDay = shifted.start.date != original.start.date
         // The series anchor moves by the same *wall-clock* shift as the dragged
         // occurrence, so only a whole-day shift carries it across the same number
         // of midnights whatever time of day it sits at. A same-date drag has its
         // own, narrower check — see anchorKeepsItsDay.
         val wholeDayShift = original.isAllDay || shifted.start.time == original.start.time
-        val realigned = if (isRecurring && movedDay) {
+        val realigned = if (activity !is LoadedWeeklyActivity.NotGrouped) {
+            original.rrule
+        } else if (isRecurring && movedDay) {
             if (wholeDayShift) {
                 realignRecurrence(
                     requireNotNull(original.rrule),
@@ -502,6 +526,8 @@ class RescheduleViewModel @Inject constructor(
             updated = shifted.copy(rrule = realigned ?: original.rrule),
             isRecurring = isRecurring,
             canRealign = when {
+                activity is LoadedWeeklyActivity.Conflict -> false
+                activity is LoadedWeeklyActivity.Ready -> shiftWeeklySchedules(activity.selected.schedules, original, shifted) != null
                 !isRecurring -> true
                 movedDay -> realigned != null
                 else -> anchorKeepsItsDay(detail, original, shifted, zone)
@@ -511,17 +537,32 @@ class RescheduleViewModel @Inject constructor(
             // guarantees the anchor really does travel this many days.
             newAnchorDate = anchorDate(detail, original, zone)
                 .plus(shifted.start.date.toEpochDays() - original.start.date.toEpochDays(), DateTimeUnit.DAY),
+            detail = detail,
+            activity = activity,
+            zone = zone,
         )
     }
 
     /** Write [prepared] in [scope]; true when it landed. */
-    private suspend fun write(prepared: PreparedMove, scope: RecurringWriteScope): Boolean {
+    private suspend fun write(prepared: PreparedMove, scope: RecurringWriteScope, selectedScheduleOnly: Boolean = false): Boolean {
         val request = prepared.request
         if (endsBeforeItStarts(prepared, scope)) {
             report(MoveOutcome.BlockedSeriesEnd)
             return false
         }
         val outcome = try {
+            if (prepared.activity is LoadedWeeklyActivity.Ready && scope != RecurringWriteScope.ThisEvent) {
+                val detail = repository.eventDetail(request.eventId)
+                val result = repository.updateWeeklyActivity(
+                    detail, request.beginMillis, prepared.original, prepared.updated, scope,
+                    selectedScheduleOnly, prepared.zone, expected = prepared.activity,
+                )
+                if (result != ActivityWriteResult.Complete) {
+                    report(if (result == ActivityWriteResult.ChangedExternally) MoveOutcome.ActivityUnsafe else MoveOutcome.ActivityNeedsReview)
+                    return false
+                }
+                prepared.activity.periods.flatMap { it.members }.forEach { markWritten(it.eventId, null) }
+            } else {
             when {
                 !prepared.isRecurring || scope == RecurringWriteScope.AllEvents ->
                     repository.updateEvent(request.eventId, prepared.original, prepared.updated)
@@ -541,14 +582,17 @@ class RescheduleViewModel @Inject constructor(
                     updated = prepared.updated,
                 )
             }
+            }
             MoveOutcome.Moved(
                 startMillis = movedStartMillis(prepared),
                 isAllDay = prepared.updated.isAllDay,
-                undo = undoFor(prepared, scope),
+                undo = if (prepared.activity is LoadedWeeklyActivity.NotGrouped) undoFor(prepared, scope) else null,
                 endMillis = resizedEndMillis(prepared),
             )
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ActivityGroupEditException) {
+            MoveOutcome.ActivityUnsafe
         } catch (e: SecurityException) {
             MoveOutcome.WriteDenied
         } catch (e: NoSuchEventException) {
@@ -597,6 +641,7 @@ class RescheduleViewModel @Inject constructor(
      * occurrence becomes an exception row that no `UNTIL` constrains.
      */
     private fun endsBeforeItStarts(prepared: PreparedMove, scope: RecurringWriteScope): Boolean {
+        if (prepared.activity !is LoadedWeeklyActivity.NotGrouped) return false
         if (!prepared.isRecurring || scope == RecurringWriteScope.ThisEvent) return false
         val rule = prepared.updated.rrule ?: return false
         val end = parseSimpleRecurrence(rule)?.end as? RecurrenceEnd.Until ?: return false

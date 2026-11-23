@@ -1,6 +1,7 @@
 package de.jeanlucmakiola.calendula.domain.ics
 
 import de.jeanlucmakiola.calendula.domain.EventDetail
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 
 /**
  * Build the [IcsEvent] for sharing a single event. We export the event the user
@@ -20,7 +21,7 @@ fun EventDetail.toShareIcsEvent(): IcsEvent {
         zoneId = eventTimezone?.takeIf { it.isNotBlank() } ?: "UTC",
         recurrenceRule = null,
         location = instance.location,
-        description = description,
+        description = description?.let { parseActivityGroupDescription(it).text },
         reminderMinutes = reminders.map { it.minutes },
         status = status,
         availability = availability,

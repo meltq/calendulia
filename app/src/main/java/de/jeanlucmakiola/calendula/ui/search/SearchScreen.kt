@@ -222,6 +222,7 @@ fun SearchScreen(
                     viewModel.deleteSelected(scope)
                 },
                 onDismiss = { showDeleteDialog = false },
+                reason = stringResource(R.string.weekly_activity_bulk_warning).takeIf { viewModel.selectionHasActivity() },
             )
         } else {
             AlertDialog(

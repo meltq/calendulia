@@ -304,7 +304,15 @@ internal fun buildOccurrenceExceptionValues(
  * ([buildOccurrenceExceptionValues]). Here nothing is cloned, so it is stripped
  * by hand; leaving it on would insert a second *series* overlapping the first.
  */
-internal fun EventForm.toDetachedOccurrence(): EventForm = copy(rrule = null)
+internal fun EventForm.toDetachedOccurrence(originalInstanceMillis: Long? = null): EventForm {
+    val parsed = de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription(description)
+    val notes = if (parsed.marker != null && originalInstanceMillis != null) {
+        de.jeanlucmakiola.calendula.domain.activityGroupDescription(parsed.text, parsed.marker, originalInstanceMillis)
+    } else {
+        parsed.text
+    }
+    return copy(rrule = null, weeklySchedules = emptyList(), description = notes)
+}
 
 /**
  * Raw provider snapshot of a master/one-off Events row, enough to re-insert it

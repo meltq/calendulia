@@ -12,6 +12,11 @@ import de.jeanlucmakiola.calendula.domain.EventDetail
 import de.jeanlucmakiola.calendula.domain.EventForm
 import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.SearchCandidate
+import de.jeanlucmakiola.calendula.domain.ActivityGroupMarker
+import de.jeanlucmakiola.calendula.domain.WeeklyActivityStep
+import de.jeanlucmakiola.calendula.domain.WeeklyActivitySafety
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
+import de.jeanlucmakiola.calendula.domain.toEditForm
 import de.jeanlucmakiola.calendula.domain.ics.IcsImportSummary
 import de.jeanlucmakiola.calendula.domain.ics.ParsedIcsEvent
 import kotlinx.coroutines.CoroutineDispatcher
@@ -31,6 +36,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZone
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Instant
 import javax.inject.Inject
@@ -203,6 +210,83 @@ class CalendarRepositoryImpl @Inject constructor(
         dataSource.eventDetail(eventId, allDayReminderTimeMinutes())
             ?: throw NoSuchEventException(eventId)
     }
+
+    override suspend fun activityGroupMembers(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        withContext(io) { dataSource.activityGroupMembers(calendarId, groupId) }
+
+    override suspend fun activityDetachedOccurrences(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        withContext(io) { dataSource.activityDetachedOccurrences(calendarId, groupId) }
+
+    override suspend fun activityExceptionRows(calendarId: Long, groupId: java.util.UUID): List<Long> =
+        withContext(io) { dataSource.activityExceptionRows(calendarId, groupId) }
+
+    override suspend fun activitySeriesSafety(eventId: Long): ActivitySeriesSafety =
+        withContext(io) { dataSource.activitySeriesSafety(eventId) }
+
+    private val activityWrites = ActivityWriteCoordinator(
+        object : ActivityWriteStorage {
+            override suspend fun read(): String? = prefs.pendingActivityWrite.first()
+            override suspend fun write(value: String?) = prefs.setPendingActivityWrite(value)
+        },
+        object : ActivityWriteBackend {
+            override suspend fun current(eventId: Long, zoneId: String): EventForm? {
+                val detail = try {
+                    eventDetail(eventId)
+                } catch (_: NoSuchEventException) {
+                    return null
+                }
+                return detail.toEditForm(
+                    detail.instance.start.toEpochMilliseconds(), detail.instance.end.toEpochMilliseconds(), TimeZone.of(zoneId),
+                )
+            }
+
+            override suspend fun matching(marker: ActivityGroupMarker, calendarId: Long, zoneId: String, originalOccurrenceMillis: Long?): List<EventForm> =
+                (if (originalOccurrenceMillis == null) activityGroupMembers(calendarId, marker.groupId)
+                else activityDetachedOccurrences(calendarId, marker.groupId)).mapNotNull { id ->
+                    current(id, zoneId)?.takeIf {
+                        val parsed = parseActivityGroupDescription(it.description)
+                        parsed.marker == marker && parsed.originalOccurrenceMillis == originalOccurrenceMillis
+                    }
+                }
+
+            override suspend fun safety(eventId: Long): WeeklyActivitySafety = activitySeriesSafety(eventId).let {
+                WeeklyActivitySafety(it.hasExceptions, it.hasAdditionalDates)
+            }
+
+            override suspend fun create(form: EventForm) { createEvent(form) }
+            override suspend fun update(eventId: Long, original: EventForm, updated: EventForm) =
+                updateEvent(eventId, original, updated)
+            override suspend fun truncate(eventId: Long, beginMillis: Long) =
+                deleteEventFromOccurrence(eventId, beginMillis)
+            override suspend fun delete(eventId: Long) = deleteEvent(eventId)
+            override suspend fun move(eventId: Long, original: EventForm, updated: EventForm) {
+                moveEvent(eventId, requireNotNull(updated.calendarId), original, updated)
+            }
+        },
+    )
+
+    override suspend fun writeActivity(
+        calendarId: Long,
+        groupId: UUID,
+        zoneId: String,
+        steps: List<WeeklyActivityStep>,
+    ): ActivityWriteResult = activityWrites.start(calendarId, groupId, zoneId, steps)
+
+    override suspend fun pendingActivityWrite(): ActivityWriteProgress? = activityWrites.pending()
+    override val activityRecovery: Flow<ActivityRecoveryState> = combine(
+        prefs.pendingActivityWrite, activityWrites.running,
+    ) { encoded, running ->
+        when {
+            running || encoded == null -> ActivityRecoveryState.None
+            else -> try {
+                ActivityRecoveryState.Pending(ActivityWriteJournalCodec.decode(encoded).progress())
+            } catch (_: Exception) {
+                ActivityRecoveryState.Corrupt
+            }
+        }
+    }.distinctUntilChanged()
+    override suspend fun resumeActivityWrite(): ActivityWriteResult = activityWrites.resume()
+    override suspend fun acknowledgeActivityWrite() = activityWrites.acknowledgeReviewed()
 
     override suspend fun searchEvents(query: String): List<SearchCandidate> = withContext(io) {
         if (query.isBlank()) return@withContext emptyList()

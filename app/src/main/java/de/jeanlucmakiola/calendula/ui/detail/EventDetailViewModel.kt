@@ -13,6 +13,7 @@ import de.jeanlucmakiola.calendula.domain.FailureReason
 import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
 import de.jeanlucmakiola.calendula.domain.atOccurrence
 import de.jeanlucmakiola.calendula.domain.descriptionRichText
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.toDuplicateForm
 import de.jeanlucmakiola.calendula.ui.common.DeleteOutcome
 import de.jeanlucmakiola.calendula.ui.common.tryDeleteEvent
@@ -107,16 +108,18 @@ class EventDetailViewModel @Inject constructor(
      * (one-off events always pass [RecurringWriteScope.AllEvents]). Result
      * lands in [deleteState]; the screen consumes it via [consumeDeleteResult].
      */
-    fun delete(scope: RecurringWriteScope) {
+    fun delete(scope: RecurringWriteScope, selectedScheduleOnly: Boolean = false) {
         val target = _target.value ?: return
         if (_deleteState.value == DeleteUiState.Deleting) return
         viewModelScope.launch {
             _deleteState.value = DeleteUiState.Deleting
-            _deleteState.value = when (repository.tryDeleteEvent(target.eventId, target.beginMillis, scope)) {
+            _deleteState.value = when (repository.tryDeleteEvent(target.eventId, target.beginMillis, scope, selectedScheduleOnly)) {
                 // Already gone is what a delete wants anyway.
                 DeleteOutcome.Deleted, DeleteOutcome.Gone -> DeleteUiState.Deleted
                 DeleteOutcome.NeedsPermission -> DeleteUiState.NeedsPermission
                 DeleteOutcome.Failed -> DeleteUiState.Failed
+                DeleteOutcome.ActivityUnsafe -> DeleteUiState.ActivityUnsafe
+                DeleteOutcome.ActivityNeedsReview -> DeleteUiState.Idle
             }
         }
     }
@@ -158,6 +161,7 @@ class EventDetailViewModel @Inject constructor(
         val calendar = repository.calendars().first()
             .firstOrNull { it.id == corrected.instance.calendarId }
         val description = corrected.description
+            ?.let { parseActivityGroupDescription(it).text }
             ?.let(::descriptionRichText)
             ?.takeIf { it.text.isNotBlank() }
         EventDetailUiState.Success(

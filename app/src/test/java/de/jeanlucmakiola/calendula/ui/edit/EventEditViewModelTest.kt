@@ -13,6 +13,10 @@ import de.jeanlucmakiola.calendula.domain.CalendarSource
 import de.jeanlucmakiola.calendula.domain.EventDetail
 import de.jeanlucmakiola.calendula.domain.EventForm
 import de.jeanlucmakiola.calendula.domain.FormTime
+import de.jeanlucmakiola.calendula.domain.WeeklyActivitySchedule
+import de.jeanlucmakiola.calendula.domain.weeklyActivityForms
+import de.jeanlucmakiola.calendula.domain.recurringActivityForms
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.startInstant
 import de.jeanlucmakiola.calendula.domain.problems
 import de.jeanlucmakiola.calendula.domain.endInstant
@@ -34,10 +38,12 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.DayOfWeek
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.util.UUID
 import kotlin.time.Instant
 
 /**
@@ -47,6 +53,131 @@ import kotlin.time.Instant
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class EventEditViewModelTest {
+
+    @Test
+    fun `opening recurring activity restores default time and recurrence`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val seed = EventForm(
+            calendarId = 1, title = "Routine", timezone = "UTC",
+            start = FormTime(LocalDateTime(2026, 11, 27, 22, 0)),
+            end = FormTime(LocalDateTime(2026, 11, 27, 22, 30)), rrule = "FREQ=DAILY;INTERVAL=2;COUNT=4",
+        )
+        val weekend = WeeklyActivitySchedule(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), LocalTime(23, 0), LocalTime(23, 30))
+        val forms = recurringActivityForms(seed, listOf(weekend), UUID.randomUUID(), TimeZone.UTC)
+        val details = forms.mapIndexed { index, event ->
+            testDetail(instance = testEvent(id = index + 1L, calendarId = 1L, title = event.title,
+                start = event.startInstant(TimeZone.UTC), end = event.endInstant(TimeZone.UTC)),
+                description = event.description, rrule = event.rrule)
+        }
+        val fake = FakeCalendarDataSource().apply {
+            calendarsResult = listOf(cal(1L))
+            eventDetailResult = { id -> details.getOrNull((id - 1).toInt()) }
+            activityGroupMembersResult = { _, _ -> details.indices.map { it + 1L } }
+        }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openForEdit(2L, details[1].instance.start.toEpochMilliseconds(), details[1].instance.end.toEpochMilliseconds())
+        advanceUntilIdle()
+        assertThat(vm.state.value?.form?.start?.time).isEqualTo(LocalTime(22, 0))
+        assertThat(vm.state.value?.form?.rrule).isEqualTo(seed.rrule)
+        assertThat(vm.state.value?.form?.weeklySchedules?.map { it.copy(memberId = null) }).containsExactly(weekend)
+        assertThat(vm.state.value?.recurrenceChanged).isFalse()
+        vm.setTitle("One occurrence")
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        vm.saveWithScope(RecurringWriteScope.ThisEvent)
+        advanceUntilIdle()
+        assertThat(fake.updatedOccurrences.single().third.start.time).isEqualTo(LocalTime(23, 0))
+        assertThat(fake.updatedOccurrences.single().third.rrule).isEqualTo(forms[1].rrule)
+        job.cancel()
+    }
+
+    @Test
+    fun `non repeating event with weekday time is created once`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val fake = FakeCalendarDataSource().apply { calendarsResult = listOf(cal(1L)) }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openNew(LocalDate(2026, 11, 23), startMinutes = 22 * 60)
+        advanceUntilIdle()
+        vm.setWeeklySchedules(listOf(WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(23, 0), LocalTime(23, 30))))
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.Saved)
+        assertThat(fake.insertedForms).hasSize(1)
+        assertThat(fake.insertedForms.single().start.time).isEqualTo(LocalTime(23, 0))
+        assertThat(fake.insertedForms.single().rrule).isNull()
+        job.cancel()
+    }
+
+    @Test
+    fun `creating a weekly activity writes linked series`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val fake = FakeCalendarDataSource().apply { calendarsResult = listOf(cal(1L)) }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openNew(LocalDate(2026, 11, 23), startMinutes = 22 * 60)
+        advanceUntilIdle()
+        vm.setTitle("Routine")
+        vm.setRecurrence("FREQ=DAILY;INTERVAL=2;COUNT=4")
+        vm.setWeeklySchedules(listOf(
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY, DayOfWeek.FRIDAY), LocalTime(22, 0), LocalTime(22, 30)),
+            WeeklyActivitySchedule(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), LocalTime(23, 0), LocalTime(23, 30)),
+        ))
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.Saved)
+        assertThat(fake.insertedForms).hasSize(4)
+        val markers = fake.insertedForms.map { parseActivityGroupDescription(it.description).marker!! }
+        assertThat(markers.map { it.groupId }.distinct()).hasSize(1)
+        assertThat(markers.map { it.memberId }.distinct()).hasSize(4)
+        assertThat(markers.map { it.memberCount }).containsExactly(4, 4, 4, 4)
+        assertThat(markers.map { it.recurrence }).containsExactly("FREQ=DAILY;INTERVAL=2;COUNT=4", "FREQ=DAILY;INTERVAL=2;COUNT=4", "FREQ=DAILY;INTERVAL=2;COUNT=4", "FREQ=DAILY;INTERVAL=2;COUNT=4")
+        job.cancel()
+    }
+
+    @Test
+    fun `editing shared details updates every member of the activity`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val seed = EventForm(
+            calendarId = 1, title = "Routine",
+            start = FormTime(LocalDateTime(2026, 11, 23, 22, 0)),
+            end = FormTime(LocalDateTime(2026, 11, 23, 22, 30)),
+        )
+        val forms = weeklyActivityForms(seed, listOf(
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(22, 0), LocalTime(22, 30)),
+            WeeklyActivitySchedule(setOf(DayOfWeek.SATURDAY), LocalTime(23, 0), LocalTime(23, 30)),
+        ), UUID.randomUUID(), zone = TimeZone.UTC)
+        val details = forms.mapIndexed { index, form ->
+            testDetail(
+                instance = testEvent(
+                    id = index + 1L, calendarId = 1L, title = form.title,
+                    start = form.startInstant(TimeZone.UTC), end = form.endInstant(TimeZone.UTC),
+                ),
+                description = form.description, rrule = form.rrule,
+            )
+        }
+        val fake = FakeCalendarDataSource().apply {
+            calendarsResult = listOf(cal(1L))
+            eventDetailResult = { id -> details.getOrNull((id - 1).toInt()) }
+            activityGroupMembersResult = { _, _ -> listOf(1, 2) }
+        }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openForEdit(1L, details[0].instance.start.toEpochMilliseconds(), details[0].instance.end.toEpochMilliseconds())
+        advanceUntilIdle()
+        assertThat(vm.state.value?.isWeeklyActivity).isTrue()
+        vm.setTitle("New routine")
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.AwaitingScope)
+        vm.saveWithScope(RecurringWriteScope.AllEvents)
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.Saved)
+        assertThat(fake.updatedEvents.map { it.first }).containsExactly(1L, 2L)
+        assertThat(fake.updatedEvents.map { it.third.title }).containsExactly("New routine", "New routine")
+        job.cancel()
+    }
 
     @JvmField @RegisterExtension
     val mainDispatcher = MainDispatcherExtension()

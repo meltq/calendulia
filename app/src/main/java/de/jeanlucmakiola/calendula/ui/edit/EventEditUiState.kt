@@ -66,6 +66,14 @@ data class EventEditUiState(
      * settings flag; ignored for local and palette-backed calendars.
      */
     val allowColorOnUnsupportedCalendars: Boolean = false,
+    /** The form was opened from a series carrying an activity marker. */
+    val isWeeklyActivity: Boolean = false,
+    val isRecurrenceAwareActivity: Boolean = false,
+    /** The activity is incomplete, duplicated, or changed outside the app. */
+    val weeklyActivityConflict: Boolean = false,
+    val weeklyScheduleChanged: Boolean = false,
+    val weeklySharedFieldsChanged: Boolean = false,
+    val weeklyOtherSchedulesChanged: Boolean = false,
 )
 
 /** One-shot state of a save request, mirroring DeleteUiState on the detail screen. */
@@ -91,4 +99,7 @@ sealed interface SaveUiState {
     /** WRITE_CALENDAR was revoked between the tap and the provider call. */
     data object NeedsPermission : SaveUiState
     data object Failed : SaveUiState
+    data class ActivityProblem(val issue: ActivityEditIssue) : SaveUiState
 }
+
+enum class ActivityEditIssue { Changed, Exceptions, Unsupported, RecoveryUnavailable }

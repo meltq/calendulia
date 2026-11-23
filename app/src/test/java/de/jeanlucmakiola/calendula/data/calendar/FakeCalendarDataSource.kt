@@ -11,6 +11,7 @@ import de.jeanlucmakiola.calendula.domain.contacts.SpecialDateType
 import de.jeanlucmakiola.calendula.domain.ics.IcsEvent
 import de.jeanlucmakiola.calendula.domain.ics.ParsedIcsEvent
 import java.time.ZoneId
+import java.util.UUID
 
 /**
  * Test-only fake. Tunable via the three `var` properties; `tick()` simulates
@@ -22,6 +23,10 @@ internal class FakeCalendarDataSource : CalendarDataSource {
     var instancesResult: (Long, Long) -> List<EventInstance> = { _, _ -> emptyList() }
     var searchResult: (String) -> List<SearchCandidate> = { _ -> emptyList() }
     var eventDetailResult: (Long) -> EventDetail? = { null }
+    var activityGroupMembersResult: (Long, UUID) -> List<Long> = { _, _ -> emptyList() }
+    var activityDetachedOccurrencesResult: (Long, UUID) -> List<Long> = { _, _ -> emptyList() }
+    var activityExceptionRowsResult: (Long, UUID) -> List<Long> = { _, _ -> emptyList() }
+    var activitySeriesSafetyResult: (Long) -> ActivitySeriesSafety = { ActivitySeriesSafety(false, false) }
     var publishedEventColorsResult: (Long) -> List<EventColorOption> = { emptyList() }
     var exportableEventsResult: List<IcsEvent> = emptyList()
     /** The [calendarIds] the last [exportableEvents] call received (null = all). */
@@ -79,6 +84,13 @@ internal class FakeCalendarDataSource : CalendarDataSource {
     override fun searchEvents(query: String): List<SearchCandidate> = searchResult(query)
     override fun eventDetail(eventId: Long, allDayReminderTimeMinutes: Int): EventDetail? =
         eventDetailResult(eventId)
+    override fun activityGroupMembers(calendarId: Long, groupId: UUID): List<Long> =
+        activityGroupMembersResult(calendarId, groupId)
+    override fun activityDetachedOccurrences(calendarId: Long, groupId: UUID): List<Long> =
+        activityDetachedOccurrencesResult(calendarId, groupId)
+    override fun activityExceptionRows(calendarId: Long, groupId: UUID): List<Long> =
+        activityExceptionRowsResult(calendarId, groupId)
+    override fun activitySeriesSafety(eventId: Long): ActivitySeriesSafety = activitySeriesSafetyResult(eventId)
     override fun publishedEventColors(calendarId: Long): List<EventColorOption> =
         publishedEventColorsResult(calendarId)
     override fun exportableEvents(
