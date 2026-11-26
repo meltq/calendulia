@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import de.jeanlucmakiola.calendula.R
+import de.jeanlucmakiola.calendula.BuildConfig
 import de.jeanlucmakiola.calendula.data.calendar.CalendarRepository
 import de.jeanlucmakiola.calendula.data.calendar.NoSuchEventException
 import de.jeanlucmakiola.calendula.data.calendar.ActivityGroupUnsafeException
@@ -36,6 +37,7 @@ import de.jeanlucmakiola.calendula.data.calendar.deleteWeeklyActivity
 import de.jeanlucmakiola.calendula.data.ics.IcsExporter
 import de.jeanlucmakiola.calendula.domain.EventDetail
 import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
+import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.ics.IcsWriter
 import de.jeanlucmakiola.calendula.domain.ics.toShareIcsEvent
 import de.jeanlucmakiola.floret.android.hasPermission
@@ -73,6 +75,18 @@ suspend fun CalendarRepository.deleteEvent(
     scope: RecurringWriteScope,
     selectedScheduleOnly: Boolean = false,
 ) {
+    // A modified occurrence often has no RRULE of its own, so the ordinary
+    // confirmation treats it as a standalone event. Removing its exception row
+    // would expose the original occurrence again; cancel the occurrence instead.
+    if (scope == RecurringWriteScope.AllEvents) {
+        val detail = eventDetail(eventId)
+        if (detail.isException && detail.rrule.isNullOrBlank() &&
+            parseActivityGroupDescription(detail.description.orEmpty()).groupId == null
+        ) {
+            deleteOccurrence(eventId, beginMillis)
+            return
+        }
+    }
     val activity = deleteWeeklyActivity(eventId, beginMillis, scope, selectedScheduleOnly)
     when (activity) {
         null -> when (scope) {
@@ -104,22 +118,27 @@ suspend fun CalendarRepository.tryDeleteEvent(
     beginMillis: Long,
     scope: RecurringWriteScope,
     selectedScheduleOnly: Boolean = false,
-): DeleteOutcome = try {
-    deleteEvent(eventId, beginMillis, scope, selectedScheduleOnly)
-    DeleteOutcome.Deleted
-} catch (e: CancellationException) {
-    throw e
-} catch (e: SecurityException) {
-    DeleteOutcome.NeedsPermission
-} catch (e: NoSuchEventException) {
-    DeleteOutcome.Gone
-} catch (e: ActivityGroupUnsafeException) {
-    DeleteOutcome.ActivityUnsafe
-} catch (e: ActivityOperationPendingException) {
-    DeleteOutcome.ActivityNeedsReview
-} catch (e: Exception) {
-    Log.w("EventActions", "Delete failed (scope=$scope, eventId=$eventId)", e)
-    DeleteOutcome.Failed
+): DeleteOutcome {
+    if (BuildConfig.DEBUG) Log.d("EventActions", "Delete started (scope=$scope)")
+    val outcome = try {
+        deleteEvent(eventId, beginMillis, scope, selectedScheduleOnly)
+        DeleteOutcome.Deleted
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: SecurityException) {
+        DeleteOutcome.NeedsPermission
+    } catch (e: NoSuchEventException) {
+        DeleteOutcome.Gone
+    } catch (e: ActivityGroupUnsafeException) {
+        DeleteOutcome.ActivityUnsafe
+    } catch (e: ActivityOperationPendingException) {
+        DeleteOutcome.ActivityNeedsReview
+    } catch (e: Exception) {
+        Log.w("EventActions", "Delete failed (scope=$scope, eventId=$eventId)", e)
+        DeleteOutcome.Failed
+    }
+    if (BuildConfig.DEBUG) Log.d("EventActions", "Delete finished (outcome=$outcome)")
+    return outcome
 }
 
 /**

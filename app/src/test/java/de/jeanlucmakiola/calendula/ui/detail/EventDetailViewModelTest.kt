@@ -7,6 +7,7 @@ import de.jeanlucmakiola.calendula.data.calendar.FakeCalendarDataSource
 import de.jeanlucmakiola.calendula.data.ics.IcsExporter
 import de.jeanlucmakiola.calendula.data.time.FakeZoneSource
 import de.jeanlucmakiola.calendula.domain.CalendarSource
+import de.jeanlucmakiola.calendula.domain.RecurringWriteScope
 import de.jeanlucmakiola.calendula.testDetail
 import de.jeanlucmakiola.calendula.testEvent
 import de.jeanlucmakiola.calendula.testPrefs
@@ -68,6 +69,24 @@ class EventDetailViewModelTest {
             ),
         )
         eventDetailResult = { detail(description()) }
+    }
+
+    @Test
+    fun `delete without an open target reports failure`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val vm = viewModel(tempDir, fakeSource { null })
+        vm.delete(RecurringWriteScope.AllEvents)
+        assertThat(vm.deleteState.value).isEqualTo(DeleteUiState.Failed)
+    }
+
+    @Test
+    fun `delete of an opened ordinary event reaches provider`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val source = fakeSource { null }
+        val vm = viewModel(tempDir, source)
+        vm.open(42L, beginMillis, endMillis)
+        vm.delete(RecurringWriteScope.AllEvents)
+        advanceUntilIdle()
+        assertThat(source.deletedEventIds).containsExactly(42L)
+        assertThat(vm.deleteState.value).isEqualTo(DeleteUiState.Deleted)
     }
 
     @Test

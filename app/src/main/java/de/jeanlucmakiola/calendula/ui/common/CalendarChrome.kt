@@ -79,6 +79,8 @@ class EventSelection(
     val create: (() -> Unit)? = null,
     /** The event at the times an ongoing move or resize would give it, else null. */
     val preview: () -> EventInstance? = { null },
+    val groupBar: (@Composable () -> Unit)? = null,
+    val groupCount: Int = 0,
 )
 
 /** The screen on show's [ScreenChrome] and [ScreenActions], for the host to draw. */
@@ -129,19 +131,24 @@ fun PublishSelection(
     onDismiss: () -> Unit,
     onCreate: (() -> Unit)? = null,
     preview: () -> EventInstance? = { null },
+    groupBar: (@Composable () -> Unit)? = null,
+    groupCount: Int = 0,
 ) {
     val slot = LocalChromeSlot.current ?: return
     val currentDismiss by rememberUpdatedState(onDismiss)
     val currentCreate by rememberUpdatedState(onCreate)
     val currentPreview by rememberUpdatedState(preview)
+    val currentGroupBar by rememberUpdatedState(groupBar)
     val drafted = onCreate != null
-    val selection = remember(event, drafted) {
+    val selection = remember(event, drafted, groupBar != null, groupCount) {
         event?.let {
             EventSelection(
                 event = it,
                 dismiss = { currentDismiss() },
                 create = if (drafted) ({ currentCreate?.invoke() }) else null,
                 preview = { currentPreview() },
+                groupBar = if (groupBar != null) ({ currentGroupBar?.invoke() }) else null,
+                groupCount = groupCount,
             )
         }
     }

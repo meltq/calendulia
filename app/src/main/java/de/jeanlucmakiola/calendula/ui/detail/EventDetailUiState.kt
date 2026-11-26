@@ -41,4 +41,5 @@ sealed interface DeleteUiState {
     data object NeedsPermission : DeleteUiState
     data object Failed : DeleteUiState
     data object ActivityUnsafe : DeleteUiState
+    data object ActivityNeedsReview : DeleteUiState
 }

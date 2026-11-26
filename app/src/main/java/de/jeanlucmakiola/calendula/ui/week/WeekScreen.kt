@@ -82,6 +82,10 @@ import de.jeanlucmakiola.calendula.ui.common.TimelineResizeDrop
 import de.jeanlucmakiola.calendula.ui.common.eventAccent
 import de.jeanlucmakiola.calendula.ui.common.LocalSoftenColors
 import de.jeanlucmakiola.calendula.ui.common.PublishSelection
+import de.jeanlucmakiola.calendula.ui.common.EventGroupEditViewModel
+import de.jeanlucmakiola.calendula.ui.common.EventGroupRecoveryHost
+import de.jeanlucmakiola.calendula.ui.common.EventGroupControls
+import de.jeanlucmakiola.calendula.ui.common.EventGroupActionBar
 import de.jeanlucmakiola.calendula.ui.common.eventSelectAllowed
 import de.jeanlucmakiola.calendula.ui.common.selectionLift
 import androidx.compose.ui.Alignment
@@ -553,6 +557,8 @@ private fun WeekContent(
     draftMinutes: Int,
     modifier: Modifier = Modifier,
 ) {
+    val groupEditViewModel: EventGroupEditViewModel = hiltViewModel()
+    EventGroupRecoveryHost(groupEditViewModel)
     val fadeSpec = rememberCalendarFadeSpec()
 
     // Shared by every page and the gutter, so the vertical scroll position
@@ -570,6 +576,13 @@ private fun WeekContent(
     val zone = LocalTimelineZone.current
     val onDrop: (TimelineDrop) -> Unit = drop@{ drop ->
         val start = drop.startInstant(zone)
+        if ((dragController.groupSelection?.events?.size ?: 0) > 1) {
+            dragController.previewGroupMove(start.toEpochMilliseconds() - drop.event.start.toEpochMilliseconds())
+            val plan = dragController.groupPreviewPlan()
+            dragController.release()
+            if (plan == null) dragController.cancelGroupPreview() else groupEditViewModel.requestApply(plan)
+            return@drop
+        }
         val moved = drop.event.copy(start = start, end = start + (drop.event.end - drop.event.start))
         // A draft has nothing to write, so it stays selected where it landed (#153).
         if (drop.event.isDraft) {
@@ -594,6 +607,11 @@ private fun WeekContent(
 
     // A resize keeps its event selected, at its new length (#141).
     val onResize: (TimelineResizeDrop) -> Unit = resize@{ drop ->
+        if ((dragController.groupSelection?.events?.size ?: 0) > 1) {
+            val plan = dragController.groupPreviewPlan()
+            if (plan == null || plan.isEmpty()) dragController.cancelGroupPreview() else groupEditViewModel.requestApply(plan)
+            return@resize
+        }
         val resized = drop.event.copy(start = drop.start, end = drop.end)
         if (drop.event.isDraft) {
             dragController.select(resized)
@@ -646,6 +664,10 @@ private fun WeekContent(
         onDismiss = dragController::deselect,
         onCreate = selection?.event?.takeIf { it.isDraft }?.let { draft -> { createDraft(draft) } },
         preview = { dragController.preview(zone) },
+        groupBar = if ((dragController.groupSelection?.events?.size ?: 0) > 1) {
+            { EventGroupActionBar(dragController, groupEditViewModel) }
+        } else null,
+        groupCount = dragController.groupSelection?.events?.size ?: 0,
     )
     BackHandler(enabled = selection != null) { dragController.deselect() }
     LaunchedEffect(pagerState, dragController) {
@@ -722,6 +744,7 @@ private fun WeekContent(
             }
         }
         TimelineDragOverlay(dragController)
+        EventGroupControls(dragController, groupEditViewModel, modifier = Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -1375,6 +1398,7 @@ private fun Timeline(
 ) {
     val scrollState = actions.scrollState
     val dragController = actions.dragController
+    val groupZone = LocalTimelineZone.current
     val fullViewportHeight = remember(geometry) { intArrayOf(-1) }
     val dark = LocalFloretDarkTheme.current
     val zoom = LocalTimelineZoom.current
@@ -1463,7 +1487,12 @@ private fun Timeline(
                     },
             ) { day ->
                 DayColumnCard(
-                    blocks = timedFor(day),
+                    blocks = dragController.groupPreview?.let { preview ->
+                        val selected = dragController.groupSelection
+                        val existing = timedFor(day).map { it.event }.distinctBy { it.instanceId }
+                            .filterNot { selected?.contains(it) == true }
+                        layoutDay(existing + preview.filterNot { it.isAllDay }, day, groupZone)
+                    } ?: timedFor(day),
                     dark = dark,
                     date = day,
                     today = today,
@@ -1729,6 +1758,7 @@ private fun EventBlock(
     val moveAction = eventMoveAction(block.event)
     val draft = block.event.isDraft
     val draggable = draft || eventDragAllowed(block.event)
+    val groupLocked = (dragController.groupSelection?.events?.size ?: 0) > 1
     val selectable = eventSelectAllowed()
     val selected = dragController.isSelected(block)
     val haptics = LocalHapticFeedback.current
@@ -1743,7 +1773,7 @@ private fun EventBlock(
         key = block.event.instanceId,
         immediate = selected && draggable,
         onPickUp = { pointer, blockRoot, _ ->
-            if (draggable) {
+            if (draggable && (!groupLocked || selected)) {
                 dragController.begin(
                     block = block,
                     clipOffsetMin = clipOffset,
@@ -1762,10 +1792,21 @@ private fun EventBlock(
                 PickUp.Hold
             }
         },
-        onMove = dragController::move,
-        onDrop = { dragController.finish()?.let(onDrop) },
-        onCancel = dragController::cancel,
-        onRelease = { dragController.select(block.event, fromLift = draggable) },
+        onMove = { pointer ->
+            dragController.move(pointer)
+            if (groupLocked) dragController.drag?.let { drag ->
+                val drop = TimelineDrop(drag.event, drag.date, drag.startMin, clipOffset, 0)
+                dragController.previewGroupMove(drop.startInstant(zone).toEpochMilliseconds() - drag.event.start.toEpochMilliseconds())
+            }
+        },
+        onDrop = { val drop = dragController.finish(); if (drop != null) onDrop(drop) else if (groupLocked) dragController.cancelGroupPreview() },
+        onCancel = { dragController.cancel(); if (groupLocked) dragController.cancelGroupPreview() },
+        onRelease = {
+            if (!groupLocked) {
+                dragController.select(block.event, fromLift = draggable)
+                if (draggable && !draft) dragController.beginGroupSelection(block.event, canEdit = true)
+            }
+        },
     )
     val lifted = draggable && dragController.ghostsDerived(block)
     // Released in place, the block takes over the copy's lift without a dip.
@@ -1791,6 +1832,9 @@ private fun EventBlock(
         if (selected) dragController.noteSelectedBlock(block.event, true)
         onDispose { if (selected) dragController.noteSelectedBlock(block.event, false) }
     }
+    val groupEvents = dragController.groupSelection?.events.orEmpty()
+    val groupTop = groupEvents.minByOrNull { it.start }?.instanceId == block.event.instanceId
+    val groupBottom = groupEvents.maxByOrNull { it.end }?.instanceId == block.event.instanceId
     val showHandles = selected && draggable
     val handlesShown = !lifted && !dragController.isDragging
     Box(
@@ -1813,7 +1857,10 @@ private fun EventBlock(
             modifier = Modifier
                 .fillMaxSize()
                 .eventSurface(paint, shape, cuts)
-                .clickable(onClick = onClick)
+                .clickable(onClick = {
+                    if (dragController.groupSelection != null) dragController.toggleGroupSelection(block.event, canEdit = draggable && !draft)
+                    else onClick()
+                })
                 // After clickable, so it is the inner node and wins the main pass;
                 // the tap still works, since a drag consumes the up.
                 .then(dragModifier)
@@ -1850,7 +1897,17 @@ private fun EventBlock(
                     dragController.beginResize(block, edge, zone, handleLines, pointer)
                 }
             }
-            val end = { dragController.finishResize(zone)?.let(onResize) }
+            val end = {
+                if (groupLocked) {
+                    dragController.cancel()
+                    onResize(TimelineResizeDrop(block.event, block.event.start, block.event.end, 0))
+                } else dragController.finishResize(zone)?.let(onResize)
+            }
+            val moveHandle: (Offset) -> Unit = { pointer ->
+                dragController.move(pointer)
+                if (groupLocked) dragController.previewGroupResizeGesture()
+            }
+            val cancelHandle = { dragController.cancel(); if (groupLocked) dragController.cancelGroupPreview() }
             // No bounce: an overshoot reads as the block's ends jumping.
             val handleIn by animateFloatAsState(
                 targetValue = if (handlesShown) 1f else 0f,
@@ -1862,28 +1919,28 @@ private fun EventBlock(
                 scaleX = 0.5f + 0.5f * handleIn
                 scaleY = 0.5f + 0.5f * handleIn
             }
-            if (!cuts.top) {
+            if (!cuts.top && (!groupLocked || groupTop)) {
                 ResizeHandle(
                     color = accent,
                     enabled = handlesShown,
                     onStart = begin(ResizeEdge.Top),
-                    onMove = dragController::move,
+                    onMove = moveHandle,
                     onEnd = { end() },
-                    onCancel = dragController::cancel,
+                    onCancel = cancelHandle,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .offset(x = HANDLE_INSET - ResizeHandleTarget / 2, y = -ResizeHandleTarget / 2)
                         .then(handleAlpha),
                 )
             }
-            if (!cuts.bottom) {
+            if (!cuts.bottom && (!groupLocked || groupBottom)) {
                 ResizeHandle(
                     color = accent,
                     enabled = handlesShown,
                     onStart = begin(ResizeEdge.Bottom),
-                    onMove = dragController::move,
+                    onMove = moveHandle,
                     onEnd = { end() },
-                    onCancel = dragController::cancel,
+                    onCancel = cancelHandle,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .offset(x = ResizeHandleTarget / 2 - HANDLE_INSET, y = ResizeHandleTarget / 2)

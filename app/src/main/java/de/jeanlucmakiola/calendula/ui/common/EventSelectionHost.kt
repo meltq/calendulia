@@ -63,6 +63,14 @@ fun rememberFabSelection(
     }
 
     val selection = host.selection ?: return null
+    if (selection.groupBar != null) {
+        return remember(selection, expanded, chipShown) {
+            FabSelection(expanded = expanded, onToggle = {
+                if (chipShown) currentDismissChip()
+                chosen = !expanded
+            }, bar = selection.groupBar)
+        }
+    }
     if (selection.create != null) {
         return remember(selection, expanded, chipShown) {
             FabSelection(
@@ -120,6 +128,7 @@ fun eventActionFailureMessage(failure: EventActionFailure?): String? = when (fai
     EventActionFailure.WriteDenied -> stringResource(R.string.event_delete_write_denied)
     EventActionFailure.Gone -> stringResource(R.string.event_move_gone)
     EventActionFailure.ActivityUnsafe -> stringResource(R.string.weekly_activity_exceptions)
+    EventActionFailure.ActivityNeedsReview -> stringResource(R.string.event_delete_review_needed)
 }
 
 /** The delete confirmation a selected event's Delete brings up (#141). */

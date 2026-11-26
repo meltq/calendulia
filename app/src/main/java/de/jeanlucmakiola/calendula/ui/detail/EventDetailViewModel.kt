@@ -109,7 +109,7 @@ class EventDetailViewModel @Inject constructor(
      * lands in [deleteState]; the screen consumes it via [consumeDeleteResult].
      */
     fun delete(scope: RecurringWriteScope, selectedScheduleOnly: Boolean = false) {
-        val target = _target.value ?: return
+        val target = _target.value ?: run { _deleteState.value = DeleteUiState.Failed; return }
         if (_deleteState.value == DeleteUiState.Deleting) return
         viewModelScope.launch {
             _deleteState.value = DeleteUiState.Deleting
@@ -119,7 +119,7 @@ class EventDetailViewModel @Inject constructor(
                 DeleteOutcome.NeedsPermission -> DeleteUiState.NeedsPermission
                 DeleteOutcome.Failed -> DeleteUiState.Failed
                 DeleteOutcome.ActivityUnsafe -> DeleteUiState.ActivityUnsafe
-                DeleteOutcome.ActivityNeedsReview -> DeleteUiState.Idle
+                DeleteOutcome.ActivityNeedsReview -> DeleteUiState.ActivityNeedsReview
             }
         }
     }

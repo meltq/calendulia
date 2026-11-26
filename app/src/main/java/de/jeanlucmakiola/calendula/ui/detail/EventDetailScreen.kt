@@ -180,6 +180,7 @@ fun EventDetailScreen(
     val deleteFailedMessage = stringResource(R.string.event_delete_failed)
     val writeDeniedMessage = stringResource(R.string.event_delete_write_denied)
     val activityUnsafeMessage = stringResource(R.string.weekly_activity_exceptions)
+    val activityReviewMessage = stringResource(R.string.event_delete_review_needed)
     LaunchedEffect(deleteState) {
         when (deleteState) {
             DeleteUiState.Deleted -> {
@@ -197,6 +198,10 @@ fun EventDetailScreen(
             DeleteUiState.ActivityUnsafe -> {
                 viewModel.consumeDeleteResult()
                 snackbarHostState.showSnackbar(activityUnsafeMessage, duration = SnackbarDuration.Long)
+            }
+            DeleteUiState.ActivityNeedsReview -> {
+                viewModel.consumeDeleteResult()
+                snackbarHostState.showSnackbar(activityReviewMessage, duration = SnackbarDuration.Long)
             }
             DeleteUiState.Idle, DeleteUiState.Deleting -> Unit
         }

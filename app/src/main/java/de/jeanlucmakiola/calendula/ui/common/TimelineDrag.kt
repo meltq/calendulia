@@ -47,6 +47,12 @@ import androidx.compose.ui.unit.dp
 import de.jeanlucmakiola.calendula.R
 import de.jeanlucmakiola.calendula.data.prefs.SettingsPrefs
 import de.jeanlucmakiola.calendula.domain.EventInstance
+import de.jeanlucmakiola.calendula.domain.EventGroupSelection
+import de.jeanlucmakiola.calendula.domain.EventGroupLayout
+import de.jeanlucmakiola.calendula.domain.GroupEventSpan
+import de.jeanlucmakiola.calendula.domain.GroupResizeEdge
+import de.jeanlucmakiola.calendula.domain.EventGroupEdit
+import de.jeanlucmakiola.calendula.domain.planEventGroupEdit
 import de.jeanlucmakiola.calendula.domain.instantIn
 import de.jeanlucmakiola.calendula.domain.repeatedHourOffsetAt
 import de.jeanlucmakiola.calendula.domain.repicked
@@ -566,6 +572,92 @@ class TimelineDragController {
     var selection: TimelineSelection? by mutableStateOf(null)
         private set
 
+    /** Multi-event selection is separate from the existing single-event lift. */
+    var groupSelection: EventGroupSelection? by mutableStateOf(null)
+        private set
+
+    /** Proposed bounds while a group gesture is in progress. */
+    var groupPreview: List<EventInstance>? by mutableStateOf(null)
+        private set
+
+    fun previewGroupMove(deltaMillis: Long) {
+        val group = groupSelection ?: return
+        groupPreview = group.events.map { event ->
+            event.copy(start = Instant.fromEpochMilliseconds(Math.addExact(event.start.toEpochMilliseconds(), deltaMillis)),
+                end = Instant.fromEpochMilliseconds(Math.addExact(event.end.toEpochMilliseconds(), deltaMillis)))
+        }
+    }
+
+    /** Returns false for overlapping or non-minute-aligned occurrences. */
+    fun previewGroupResize(deltaMinutes: Long, edge: GroupResizeEdge): Boolean =
+        previewGroupLayout { EventGroupLayout.resize(it, deltaMinutes, edge) }
+
+    /** The snapped displacement of the group edge, before single-event limits. */
+    fun previewGroupResizeGesture(): Boolean {
+        val session = resize ?: return false
+        val slot = session.slot ?: return false
+        val delta = when (session.edge) {
+            ResizeEdge.Top -> session.startMin - slot
+            ResizeEdge.Bottom -> slot - session.endMin
+        }
+        val edge = if (session.edge == ResizeEdge.Top) GroupResizeEdge.Top else GroupResizeEdge.Bottom
+        return previewGroupResize(delta.toLong(), edge).also { if (!it) cancelGroupPreview() }
+    }
+
+    fun previewGroupPack(): Boolean = previewGroupLayout(EventGroupLayout::pack)
+
+    fun previewGroupDistribute(): Boolean = previewGroupLayout(EventGroupLayout::distributeGaps)
+
+    private fun previewGroupLayout(layout: (List<GroupEventSpan>) -> List<GroupEventSpan>): Boolean {
+        val group = groupSelection ?: return false
+        val spans = group.events.map { event ->
+            val start = event.start.toEpochMilliseconds()
+            val end = event.end.toEpochMilliseconds()
+            if (start % 60_000L != 0L || end % 60_000L != 0L) return false
+            GroupEventSpan(event.instanceId, start / 60_000L, end / 60_000L, event.eventId)
+        }
+        val resized = try { layout(spans) } catch (_: IllegalArgumentException) { return false }
+        val byId = group.events.associateBy { it.instanceId }
+        groupPreview = resized.map { span ->
+            val event = byId.getValue(span.instanceId)
+            event.copy(start = Instant.fromEpochMilliseconds(Math.multiplyExact(span.start, 60_000L)),
+                end = Instant.fromEpochMilliseconds(Math.multiplyExact(span.end, 60_000L)))
+        }
+        return true
+    }
+
+    fun cancelGroupPreview() { groupPreview = null }
+
+    /** Snapshot a preview for one conflict-checked provider operation. */
+    fun groupPreviewPlan(): List<EventGroupEdit>? {
+        val before = groupSelection?.events ?: return null
+        val after = groupPreview ?: return null
+        fun spans(events: List<EventInstance>): List<GroupEventSpan> = events.map { event ->
+            val start = event.start.toEpochMilliseconds()
+            val end = event.end.toEpochMilliseconds()
+            require(start % 60_000L == 0L && end % 60_000L == 0L)
+            GroupEventSpan(event.instanceId, start / 60_000L, end / 60_000L, event.eventId)
+        }
+        return try { planEventGroupEdit(spans(before), spans(after)) } catch (_: IllegalArgumentException) { null }
+    }
+
+    fun beginGroupSelection(event: EventInstance, canEdit: Boolean): Boolean {
+        val group = EventGroupSelection.start(event, canEdit) ?: return false
+        groupPreview = null
+        groupSelection = group
+        return true
+    }
+
+    fun toggleGroupSelection(event: EventInstance, canEdit: Boolean) {
+        groupPreview = null
+        groupSelection = groupSelection?.toggle(event, canEdit)
+        val group = groupSelection
+        if (group == null) deselect()
+        else if (selection?.event?.let(group::contains) != true) select(group.events.first())
+    }
+
+    fun clearGroupSelection() { groupSelection = null; groupPreview = null }
+
     fun select(event: EventInstance, moved: Boolean = false, fromLift: Boolean = false) {
         if (selection?.event?.instanceId != event.instanceId) selectionCovered = false
         selection = TimelineSelection(event, moved, fromLift)
@@ -574,6 +666,8 @@ class TimelineDragController {
     fun deselect() {
         if (selection?.event?.isDraft == true && settling?.event?.isDraft == true) release()
         selection = null
+        groupSelection = null
+        groupPreview = null
         selectionCovered = false
     }
 
@@ -608,6 +702,9 @@ class TimelineDragController {
      * just after a move by title and times, since a moved occurrence gets new ids.
      */
     fun isSelected(block: TimedBlock): Boolean {
+        groupSelection?.let { group ->
+            return group.contains(block.event) || groupPreview?.any { it.instanceId == block.event.instanceId } == true
+        }
         val current = selection ?: return false
         val selected = current.event
         val event = block.event
@@ -625,6 +722,7 @@ class TimelineDragController {
 
     /** Point the selection at [block]'s event, so the bar acts on the row now there. */
     fun adoptSelection(block: TimedBlock) {
+        if ((groupSelection?.events?.size ?: 0) > 1) return
         val current = selection?.takeIf { !it.moved } ?: return
         if (current.event != block.event) selection = current.copy(event = block.event)
     }

@@ -102,4 +102,4 @@ sealed interface SaveUiState {
     data class ActivityProblem(val issue: ActivityEditIssue) : SaveUiState
 }
 
-enum class ActivityEditIssue { Changed, Exceptions, Unsupported, RecoveryUnavailable }
+enum class ActivityEditIssue { Changed, Exceptions, Unsupported, RecoveryUnavailable, DeleteNeedsReview }

@@ -35,7 +35,7 @@ import javax.inject.Inject
 data class DeletePrompt(val event: EventInstance, val isRecurring: Boolean, val isActivity: Boolean = false)
 
 /** How an action on a selected event ended, when it has something to say. */
-enum class EventActionFailure { LoadFailed, ShareFailed, DeleteFailed, WriteDenied, Gone, ActivityUnsafe }
+enum class EventActionFailure { LoadFailed, ShareFailed, DeleteFailed, WriteDenied, Gone, ActivityUnsafe, ActivityNeedsReview }
 
 /** Duplicate, share and delete for a selected event (#141), loading it on demand. */
 @HiltViewModel
@@ -96,7 +96,7 @@ class EventActionsViewModel @Inject constructor(
                 DeleteOutcome.NeedsPermission -> EventActionFailure.WriteDenied
                 DeleteOutcome.Failed -> EventActionFailure.DeleteFailed
                 DeleteOutcome.ActivityUnsafe -> EventActionFailure.ActivityUnsafe
-                DeleteOutcome.ActivityNeedsReview -> null
+                DeleteOutcome.ActivityNeedsReview -> EventActionFailure.ActivityNeedsReview
             }
         }
     }

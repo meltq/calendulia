@@ -10,6 +10,12 @@ import de.jeanlucmakiola.calendula.data.prefs.CalendarPrefs
 import de.jeanlucmakiola.calendula.data.prefs.SettingsPrefs
 import de.jeanlucmakiola.calendula.domain.EventForm
 import de.jeanlucmakiola.calendula.domain.FormTime
+import de.jeanlucmakiola.calendula.domain.GroupEventSpan
+import de.jeanlucmakiola.calendula.domain.EventGroupWriteCoordinator
+import de.jeanlucmakiola.calendula.domain.EventGroupWriteResult
+import de.jeanlucmakiola.calendula.domain.EventGroupLayout
+import de.jeanlucmakiola.calendula.domain.planEventGroupEdit
+import de.jeanlucmakiola.calendula.domain.undoEventGroupEdit
 import de.jeanlucmakiola.calendula.domain.RecurrenceEnd
 import de.jeanlucmakiola.calendula.domain.RecurrenceFreq
 import de.jeanlucmakiola.calendula.domain.SimpleRecurrence
@@ -47,6 +53,42 @@ class WeeklyActivityProviderTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val source = AndroidCalendarDataSource(context)
     private val zone = TimeZone.UTC
+
+    @Test
+    fun groupWrites_updateOrdinaryAndRecurringOccurrences(): Unit = runBlocking {
+        val calendar = source.createLocalCalendar("group-write-test", 0xFF336699.toInt(), null)
+        val repo = repository()
+        try {
+            val start = LocalDateTime(2030, 1, 7, 10, 0)
+            val base = EventForm(calendarId = calendar, title = "First", timezone = zone.id,
+                start = FormTime(start), end = FormTime(LocalDateTime(2030, 1, 7, 10, 30)))
+            val ordinary = repo.createEvent(base)
+            val recurring = repo.createEvent(base.copy(title = "Second", start = FormTime(LocalDateTime(2030, 1, 7, 11, 0)),
+                end = FormTime(LocalDateTime(2030, 1, 7, 12, 0)), rrule = "FREQ=DAILY;COUNT=2"))
+            val a = start.toInstant(zone).toEpochMilliseconds() / 60_000
+            val spans = listOf(GroupEventSpan(1, a, a + 30, ordinary), GroupEventSpan(2, a + 60, a + 120, recurring))
+            val edits = planEventGroupEdit(spans, EventGroupLayout.move(spans, 15))
+            val store = PreferenceDataStoreFactory.create(produceFile = { context.cacheDir.resolve("group-${UUID.randomUUID()}.preferences_pb") })
+            val storage = PersistentEventGroupWriteStorage(CalendarPrefs(store))
+            val result = EventGroupWriteCoordinator(CalendarEventGroupWriteBackend(repo, edits, zone), storage).apply(edits)
+            assertThat(result).isInstanceOf(EventGroupWriteResult.Complete::class.java)
+            val completed = (result as EventGroupWriteResult.Complete).changes
+            assertThat(completed[0].after.eventId).isEqualTo(ordinary)
+            assertThat(completed[1].after.eventId).isNotEqualTo(recurring)
+            assertThat(storage.read()).isNull()
+            val expanded = source.instances(start.toInstant(zone).toEpochMilliseconds(), LocalDateTime(2030, 1, 9, 0, 0).toInstant(zone).toEpochMilliseconds())
+                .filter { it.calendarId == calendar }.map { it.start.toLocalDateTime(zone) }
+            assertThat(expanded).containsAtLeast(LocalDateTime(2030, 1, 7, 10, 15), LocalDateTime(2030, 1, 7, 11, 15), LocalDateTime(2030, 1, 8, 11, 0))
+            val undo = undoEventGroupEdit(completed)
+            val undone = EventGroupWriteCoordinator(CalendarEventGroupWriteBackend(repo, undo, zone), storage).apply(undo)
+            assertThat(undone).isInstanceOf(EventGroupWriteResult.Complete::class.java)
+            val restored = source.instances(start.toInstant(zone).toEpochMilliseconds(), LocalDateTime(2030, 1, 9, 0, 0).toInstant(zone).toEpochMilliseconds())
+                .filter { it.calendarId == calendar }.map { it.start.toLocalDateTime(zone) }
+            assertThat(restored).containsAtLeast(LocalDateTime(2030, 1, 7, 10, 0), LocalDateTime(2030, 1, 7, 11, 0), LocalDateTime(2030, 1, 8, 11, 0))
+        } finally {
+            source.deleteCalendar(calendar)
+        }
+    }
 
     @Test
     fun monthlyWholeDayMove_preservesEachMonthlyOccurrence(): Unit = runBlocking {

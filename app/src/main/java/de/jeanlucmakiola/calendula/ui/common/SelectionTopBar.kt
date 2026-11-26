@@ -54,12 +54,13 @@ fun SelectionTopBar(selection: EventSelection) {
         title = {
             Column {
                 Text(
-                    text = event.title.ifBlank { stringResource(R.string.event_untitled) },
+                    text = if (selection.groupCount > 1) stringResource(R.string.event_group_selected, selection.groupCount)
+                        else event.title.ifBlank { stringResource(R.string.event_untitled) },
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                if (selection.groupCount <= 1) Text(
                     text = whenText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

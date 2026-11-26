@@ -239,6 +239,43 @@ class EventEditViewModelTest {
     private fun CoroutineScope.activate(vm: EventEditViewModel): Job = launch { vm.state.collect {} }
 
     @Test
+    fun `new event defaults to first active writable calendar even after another was used`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val fake = FakeCalendarDataSource().apply { calendarsResult = listOf(cal(1L, visible = false), cal(2L), cal(3L), cal(4L)) }
+        val p = prefs(tempDir)
+        val s = settings(tempDir)
+        p.setLastUsedCalendarId(4L)
+        p.setHiddenCalendarIds(setOf(2L))
+        val repo = testRepository(fake, tempDir, dispatcher, p, s)
+        val vm = EventEditViewModel(repo, p, s, IcsExporter(ContextWrapper(null)), dispatcher, FakeZoneSource())
+        val job = activate(vm)
+        vm.openNew(LocalDate(2026, 11, 23))
+        advanceUntilIdle()
+        assertThat(vm.state.value?.form?.calendarId).isEqualTo(3L)
+        vm.setCalendar(4L)
+        advanceUntilIdle()
+        assertThat(vm.state.value?.form?.calendarId).isEqualTo(4L)
+        job.cancel()
+    }
+
+    @Test
+    fun `new event leaves calendar unset when every writable calendar is filtered out`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val fake = FakeCalendarDataSource().apply { calendarsResult = listOf(cal(1L), cal(2L)) }
+        val p = prefs(tempDir)
+        val s = settings(tempDir)
+        p.setHiddenCalendarIds(setOf(1L, 2L))
+        val vm = EventEditViewModel(testRepository(fake, tempDir, dispatcher, p, s), p, s,
+            IcsExporter(ContextWrapper(null)), dispatcher, FakeZoneSource())
+        val job = activate(vm)
+        vm.openNew(LocalDate(2026, 11, 23))
+        advanceUntilIdle()
+        assertThat(vm.state.value?.form?.calendarId).isNull()
+        vm.setCalendar(2L)
+        advanceUntilIdle()
+        assertThat(vm.state.value?.form?.calendarId).isEqualTo(2L)
+        job.cancel()
+    }
+
+    @Test
     fun `a calendar switched off in settings is not offered as a target`(
         @TempDir tempDir: Path,
     ) = runTest(dispatcher) {

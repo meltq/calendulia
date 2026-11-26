@@ -89,6 +89,7 @@
     <string name="event_delete_option_series">All events in the series</string>
     <string name="event_edit_recurring_title">Edit recurring event</string>
     <string name="event_delete_failed">Couldn\'t delete the event</string>
+    <string name="event_delete_review_needed">The activity change needs review before deletion can continue.</string>
     <string name="event_delete_write_denied">Calendula needs write access to delete events</string>
 
     <!-- Drag an event to another time or day (#68) -->
@@ -1022,6 +1023,26 @@
     <string name="weekly_activity_all_one">All occurrences — selected schedule</string>
     <string name="weekly_activity_bulk_warning">For a grouped activity, the following and all-occurrences choices affect every schedule in that activity, including schedules not selected here.</string>
     <string name="weekly_recovery_title">Activity change interrupted</string>
+    <string name="event_group_recovery_title">Group change interrupted</string>
+    <string name="event_group_recovery_summary">%1$d of %2$d events were changed. Review your calendar before clearing this record. A write marked uncertain may or may not have completed.</string>
+    <string name="event_group_recovery_item">%1$s · event %2$d · %3$s → %4$s</string>
+    <string name="event_group_selected">%1$d events selected</string>
+    <string name="event_group_more">More group actions</string>
+    <string name="event_group_delete_title">Delete selected events?</string>
+    <string name="event_group_delete_description">Delete %1$d selected events? For recurring events, only the selected occurrences will be deleted. Changes will sync to your other devices.</string>
+    <string name="event_group_delete_incomplete">Some events could not be deleted</string>
+    <string name="event_group_delete_partial">Deleted %1$d of %2$d events. Check your calendar before trying again.</string>
+    <string name="event_group_pack">Pack together</string>
+    <string name="event_group_distribute">Distribute gaps</string>
+    <string name="event_group_apply">Apply</string>
+    <string name="event_group_clear">Clear selection</string>
+    <string name="event_group_undo">Undo group change</string>
+    <string name="event_group_invalid">These events cannot be arranged this way. Pack overlapping events first.</string>
+    <string name="event_group_error">The group change could not be completed. Review your calendar before trying again.</string>
+    <string name="event_group_changed">An event changed elsewhere. Reopen the selection and try again.</string>
+    <string name="event_group_scope_title">Recurring events</string>
+    <string name="event_group_scope_description">Apply this group change to the selected occurrences?</string>
+    <string name="event_group_scope_occurrences">Selected occurrences</string>
     <string name="weekly_recovery_description">%1$d of %2$d changes completed. Retry checks the calendar first. Review uncertain changes in your calendar before clearing this record.</string>
     <string name="weekly_recovery_completed">Completed</string>
     <string name="weekly_recovery_uncertain">Uncertain</string>

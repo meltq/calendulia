@@ -491,6 +491,7 @@ fun EventEditScreen(
             ActivityEditIssue.Exceptions -> R.string.weekly_activity_exceptions
             ActivityEditIssue.Unsupported -> R.string.weekly_activity_unsupported
             ActivityEditIssue.RecoveryUnavailable -> R.string.weekly_activity_recovery_unavailable
+            ActivityEditIssue.DeleteNeedsReview -> R.string.event_delete_review_needed
         }
         AlertDialog(
             onDismissRequest = viewModel::consumeSaveResult,

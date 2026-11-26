@@ -39,6 +39,8 @@ internal class FakeCalendarDataSource : CalendarDataSource {
     /** Deletes let through before [writeError] applies, for part-way failures. */
     var deletesBeforeError: Int = 0
     private var deletes = 0
+    var occurrenceDeletesBeforeError: Int = 0
+    private var occurrenceDeletes = 0
     /** Id returned by the next [insertEvent]. */
     var nextInsertId: Long = 100L
 
@@ -313,7 +315,7 @@ internal class FakeCalendarDataSource : CalendarDataSource {
     }
 
     override fun deleteOccurrence(eventId: Long, beginMillis: Long) {
-        writeError?.let { throw it }
+        writeError?.let { if (occurrenceDeletes++ >= occurrenceDeletesBeforeError) throw it }
         deletedOccurrences += eventId to beginMillis
     }
     override fun registerChangeListener(listener: () -> Unit) {

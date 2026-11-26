@@ -158,7 +158,7 @@ data class ImportReminderPrompt(
 
 /**
  * Holds the event form being composed. The form's calendar id resolves to
- * (user pick > last used > first writable); the resolved value is what the UI
+ * (user pick > first active writable calendar); the resolved value is what the UI
  * shows and what gets saved.
  */
 @HiltViewModel
@@ -255,7 +255,7 @@ class EventEditViewModel @Inject constructor(
 
     private data class ExternalInputs(
         val writable: List<CalendarSource>,
-        val lastUsed: Long?,
+        val hidden: Set<Long>,
         val defaultFields: Set<EventFormField>,
         val allowColorOnUnsupported: Boolean,
         val autofocusTitle: Boolean,
@@ -268,8 +268,7 @@ class EventEditViewModel @Inject constructor(
     /**
      * The calendars a new event can be saved to ([isEventTarget]): writable,
      * switched on, not a contact-filled mirror, not a non-syncing subscription.
-     * A last-used preselect landing on an excluded calendar falls back to the
-     * first remaining one (handled by [resolvedCalendarId] and [state]).
+     * New events default to the first eligible calendar.
      *
      * This is the list of *targets*. An event already living in an excluded
      * calendar keeps it — [state] adds it back to the picker.
@@ -282,11 +281,10 @@ class EventEditViewModel @Inject constructor(
     private val resolvedCalendarId: Flow<Long?> = combine(
         _form.map { it?.calendarId },
         writableCalendars,
-        prefs.lastUsedCalendarId,
-    ) { picked, writable, lastUsed ->
+        prefs.hiddenCalendarIds,
+    ) { picked, writable, hidden ->
         picked
-            ?: lastUsed?.takeIf { id -> writable.any { it.id == id } }
-            ?: writable.firstOrNull()?.id
+            ?: writable.firstOrNull { it.id !in hidden }?.id
     }.distinctUntilChanged()
 
     /** The resolved calendar's published event palette, refetched when it changes. */
@@ -301,7 +299,7 @@ class EventEditViewModel @Inject constructor(
         combine(_form, _saveState, _showProblems, _revealed, _editTarget, ::LocalInputs),
         combine(
             writableCalendars,
-            prefs.lastUsedCalendarId,
+            prefs.hiddenCalendarIds,
             settingsPrefs.defaultFormFields,
             settingsPrefs.allowColorOnUnsupportedCalendars,
             settingsPrefs.autofocusEventTitle,
@@ -314,8 +312,7 @@ class EventEditViewModel @Inject constructor(
         val (recentTimeZones, activity) = activityInputs
         val form = local.form ?: return@combine null
         val resolvedId = form.calendarId
-            ?: external.lastUsed?.takeIf { id -> external.writable.any { it.id == id } }
-            ?: external.writable.firstOrNull()?.id
+            ?: external.writable.firstOrNull { it.id !in external.hidden }?.id
         val resolved = form.copy(calendarId = resolvedId)
         val resolvedCalendar = allCalendars.firstOrNull { it.id == resolvedId }
         // Editing an event in a managed calendar locks its synced fields. Keyed
@@ -444,7 +441,7 @@ class EventEditViewModel @Inject constructor(
      * file ([ImportSource.File]) or an external `ACTION_INSERT` intent (another
      * app/widget creating an event, e.g. Google Maps' "add to calendar";
      * [ImportSource.Insert]; #30, #49). [EventForm.calendarId] is null so the
-     * calendar still resolves to the last-used/first-writable one.
+     * calendar still resolves to the first active writable one.
      *
      * Reminders are handled per [source], because the two paths mean different
      * things by "no reminders":
@@ -949,8 +946,7 @@ class EventEditViewModel @Inject constructor(
                     }
                 } else if (form.calendarId != target.original.calendarId) {
                     // Move to the picked calendar (copy+delete), carrying any
-                    // field edits made in the same save. The target becomes the
-                    // last-used calendar, like a create does.
+                    // field edits made in the same save.
                     repository.moveEvent(
                         eventId = target.eventId,
                         targetCalendarId = requireNotNull(form.calendarId),
@@ -1027,7 +1023,7 @@ class EventEditViewModel @Inject constructor(
 
     /** Delete the event being edited, as far as [scope] reaches; result lands in [saveState]. */
     fun delete(scope: RecurringWriteScope, selectedScheduleOnly: Boolean = false) {
-        val target = _editTarget.value ?: return
+        val target = _editTarget.value ?: run { _saveState.value = SaveUiState.DeleteFailed; return }
         if (_saveState.value == SaveUiState.Saving) return
         val opened = session
         _saveState.value = SaveUiState.Saving
@@ -1040,7 +1036,7 @@ class EventEditViewModel @Inject constructor(
                 DeleteOutcome.NeedsPermission -> SaveUiState.DeleteDenied
                 DeleteOutcome.Failed -> SaveUiState.DeleteFailed
                 DeleteOutcome.ActivityUnsafe -> SaveUiState.ActivityProblem(ActivityEditIssue.Exceptions)
-                DeleteOutcome.ActivityNeedsReview -> SaveUiState.Idle
+                DeleteOutcome.ActivityNeedsReview -> SaveUiState.ActivityProblem(ActivityEditIssue.DeleteNeedsReview)
             }
         }
     }
