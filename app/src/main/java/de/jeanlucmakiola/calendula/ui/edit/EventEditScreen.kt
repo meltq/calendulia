@@ -348,23 +348,23 @@ fun EventEditScreen(
                 onDeleted()
             }
             SaveUiState.DeleteFailed -> {
+                scope.launch { snackbarHostState.showSnackbar(deleteFailedMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeSaveResult()
-                snackbarHostState.showSnackbar(deleteFailedMessage, duration = SnackbarDuration.Long)
             }
             SaveUiState.DeleteDenied -> {
+                scope.launch { snackbarHostState.showSnackbar(deleteDeniedMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeSaveResult()
-                snackbarHostState.showSnackbar(deleteDeniedMessage, duration = SnackbarDuration.Long)
             }
             // A failed save leaves the form looking unchanged, so the snackbar is
             // the only sign anything happened — long rather than the default
             // flash (Codeberg #234: it read as "nothing happens at all").
             SaveUiState.Failed -> {
+                scope.launch { snackbarHostState.showSnackbar(saveFailedMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeSaveResult()
-                snackbarHostState.showSnackbar(saveFailedMessage, duration = SnackbarDuration.Long)
             }
             SaveUiState.NeedsPermission -> {
+                scope.launch { snackbarHostState.showSnackbar(writeDeniedMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeSaveResult()
-                snackbarHostState.showSnackbar(writeDeniedMessage, duration = SnackbarDuration.Long)
             }
             // AwaitingScope/AwaitingConflict/Gone render as dialogs below.
             else -> Unit
@@ -452,6 +452,7 @@ fun EventEditScreen(
         DeleteEventDialog(
             isRecurring = recurs,
             isActivity = state?.isWeeklyActivity == true,
+            isOneOffActivity = state?.isOneOffActivity == true,
             onConfirmActivity = { deleteScope, selectedOnly ->
                 showDeleteDialog = false
                 viewModel.delete(deleteScope, selectedOnly)
@@ -467,9 +468,18 @@ fun EventEditScreen(
     if (state?.saveState == SaveUiState.AwaitingScope) {
         // A changed rule rules out the single occurrence — an exception row
         // can't carry its own rule.
-        if (state?.isWeeklyActivity == true) {
+        if (state?.convertingToActivity == true) {
+            AlertDialog(
+                onDismissRequest = viewModel::consumeSaveResult,
+                title = { Text(stringResource(R.string.event_edit_recurring_title)) },
+                text = { Text(stringResource(R.string.weekly_schedule_conversion)) },
+                confirmButton = { TextButton(onClick = { viewModel.saveWithScope(RecurringWriteScope.AllEvents) }) { Text(stringResource(R.string.dialog_save)) } },
+                dismissButton = { TextButton(onClick = viewModel::consumeSaveResult) { Text(stringResource(R.string.dialog_cancel)) } },
+            )
+        } else if (state?.isWeeklyActivity == true) {
             WeeklyActivityScopeDialog(
-                title = stringResource(R.string.event_edit_recurring_title),
+                title = stringResource(if (state?.isOneOffActivity == true) R.string.event_edit_multiple_title else R.string.event_edit_recurring_title),
+                oneOff = state?.isOneOffActivity == true,
                 allowOccurrence = state?.weeklyScheduleChanged != true && state?.recurrenceChanged != true,
                 allowSelectedSchedule = state?.weeklySharedFieldsChanged != true && state?.weeklyOtherSchedulesChanged != true,
                 onSelect = { scope, selected -> viewModel.saveWithScope(scope, selected) },
@@ -873,11 +883,11 @@ private fun EventEditContent(
             onPick = { picker = it },
         )
 
-        if (!form.isAllDay && (!state.isEditing || (state.isWeeklyActivity && !state.weeklyActivityConflict))) {
+        if (!form.isAllDay && !state.weeklyActivityConflict) {
             Spacer(Modifier.height(gap))
             WeeklyScheduleEditor(
                 form, firstDayOfWeek, locale, EventFormProblem.InvalidWeeklySchedule in state.problems,
-                isExisting = state.isEditing, onChange = viewModel::setWeeklySchedules,
+                isExisting = state.isWeeklyActivity, onChange = viewModel::setWeeklySchedules,
             )
             if (EventFormProblem.UnsupportedScheduleRecurrence in state.problems) {
                 Text(stringResource(R.string.weekly_schedule_unsupported_recurrence), color = MaterialTheme.colorScheme.error)
@@ -955,7 +965,7 @@ private fun EventEditContent(
             )
         }
 
-        OptionalFormSection(visible = EventFormField.Recurrence in state.visibleFields && (form.weeklySchedules.isEmpty() || state.isRecurrenceAwareActivity || !state.isEditing)) {
+        OptionalFormSection(visible = EventFormField.Recurrence in state.visibleFields && (form.weeklySchedules.isEmpty() || state.isRecurrenceAwareActivity || !state.isWeeklyActivity)) {
             Spacer(Modifier.height(gap))
             RecurrenceCard(
                 state = state,
@@ -1101,6 +1111,7 @@ private fun WeeklyScheduleEditor(
             }
         }
         if (invalid) Text(stringResource(R.string.weekly_schedule_invalid), color = MaterialTheme.colorScheme.error)
+        if (rows.isNotEmpty()) Text(stringResource(R.string.weekly_schedule_multiple_hint), style = MaterialTheme.typography.bodySmall)
         rows.forEachIndexed { index, row ->
             WeekdayToggleRow(
                 selected = row.days,
@@ -1109,7 +1120,7 @@ private fun WeeklyScheduleEditor(
                         value.copy(days = when {
                             i == index && day in value.days -> value.days - day
                             i == index -> value.days + day
-                            else -> value.days - day
+                            else -> value.days
                         })
                     })
                 },
@@ -1138,7 +1149,7 @@ private fun WeeklyScheduleEditor(
                 })
             }
         }
-        if (rows.isNotEmpty() && rows.size < 7) {
+        if (rows.isNotEmpty() && rows.size < 32) {
             TextButton(onClick = {
                 onChange(rows + WeeklyActivitySchedule(emptySet(), form.start.time, form.end.time))
             }) { Text(stringResource(R.string.weekly_schedule_add)) }

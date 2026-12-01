@@ -143,8 +143,8 @@ private fun gap(context: Context, cols: Int) = RemoteViews(context.packageName, 
 
 private fun bar(context: Context, event: EventInstance, cols: Int, soften: Boolean, mode: WidgetThemeMode): RemoteViews {
     val views = RemoteViews(context.packageName, BAR_LAYOUTS[cols - 1])
-    val dayFill = eventFill(event.color, dark = false, soften)
-    val nightFill = eventFill(event.color, dark = true, soften)
+    val dayFill = eventFill(event.color, dark = false, soften && !event.exactColor)
+    val nightFill = eventFill(event.color, dark = true, soften && !event.exactColor)
     views.setImageTint(context, R.id.bar_bg, mode.remoteColor(dayFill, nightFill))
     val title = event.title.ifBlank { context.getString(R.string.event_untitled) }
     // A span, like Glance's own decoration: paint flags would drop the text's defaults.

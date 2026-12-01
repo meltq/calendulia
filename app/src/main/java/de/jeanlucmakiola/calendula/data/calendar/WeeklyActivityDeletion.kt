@@ -5,6 +5,7 @@ import de.jeanlucmakiola.calendula.domain.WeeklyActivityDetachedOccurrence
 import de.jeanlucmakiola.calendula.domain.WeeklyActivityEditScope
 import de.jeanlucmakiola.calendula.domain.WeeklyActivityPlanResult
 import de.jeanlucmakiola.calendula.domain.WeeklyActivitySafety
+import de.jeanlucmakiola.calendula.domain.WeeklyActivityStep
 import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.planWeeklyActivityDelete
 import de.jeanlucmakiola.calendula.domain.resolvedZone
@@ -28,8 +29,11 @@ suspend fun CalendarRepository.deleteWeeklyActivity(
     val detail = eventDetail(eventId)
     val description = parseActivityGroupDescription(detail.description.orEmpty())
     val groupId = description.groupId ?: return null
-    val group = loadWeeklyActivity(detail, deviceZone) as? LoadedWeeklyActivity.Ready
-        ?: throw ActivityGroupUnsafeException()
+    val loaded = loadWeeklyActivity(detail, deviceZone)
+    if (loaded is LoadedWeeklyActivity.Conflict && scope == RecurringWriteScope.AllEvents && !selectedScheduleOnly) {
+        return deleteVerifiedActivityMembers(detail, loaded, deviceZone)
+    }
+    val group = loaded as? LoadedWeeklyActivity.Ready ?: throw ActivityGroupUnsafeException()
     val safety = group.periods.flatMap { it.members }.associate { member ->
         val state = activitySeriesSafety(member.eventId)
         member.eventId to WeeklyActivitySafety(state.hasExceptions, state.hasAdditionalDates)
@@ -62,4 +66,40 @@ suspend fun CalendarRepository.deleteWeeklyActivity(
     )
     if (plan !is WeeklyActivityPlanResult.Ready) throw ActivityGroupUnsafeException()
     return writeActivity(detail.instance.calendarId, groupId, deviceZone.id, plan.steps)
+}
+
+/** Whole-activity deletion needs intact identities, not identical recurrence or shared fields. */
+private suspend fun CalendarRepository.deleteVerifiedActivityMembers(
+    selected: de.jeanlucmakiola.calendula.domain.EventDetail,
+    conflict: LoadedWeeklyActivity.Conflict,
+    zone: TimeZone,
+): ActivityWriteResult {
+    val selectedDescription = parseActivityGroupDescription(selected.description.orEmpty())
+    val selectedMarker = selectedDescription.marker ?: throw ActivityGroupUnsafeException()
+    val calendarId = selected.instance.calendarId
+    val masters = conflict.memberIds.map { id ->
+        val detail = eventDetail(id)
+        id to detail.toEditForm(detail.instance.start.toEpochMilliseconds(), detail.instance.end.toEpochMilliseconds(), zone)
+    }
+    val parsed = masters.map { (_, form) -> parseActivityGroupDescription(form.description).marker ?: throw ActivityGroupUnsafeException() }
+    if (parsed.isEmpty() || parsed.any { it.groupId != conflict.groupId } ||
+        masters.map { it.first }.distinct().size != masters.size ||
+        (!selected.isException && selectedDescription.originalOccurrenceMillis == null && masters.none { it.first == selected.instance.eventId }) ||
+        parsed.none { it.periodId == selectedMarker.periodId && it.memberId == selectedMarker.memberId }
+    ) throw ActivityGroupUnsafeException()
+    for ((_, markers) in parsed.groupBy { it.periodId }) {
+        val first = markers.first()
+        if (markers.size != first.memberCount || markers.map { it.memberId }.distinct().size != markers.size ||
+            markers.any { it.copy(memberId = first.memberId) != first }
+        ) throw ActivityGroupUnsafeException()
+    }
+    val detached = activityDetachedOccurrences(calendarId, conflict.groupId).map { id ->
+        val detail = eventDetail(id)
+        val form = detail.toEditForm(detail.instance.start.toEpochMilliseconds(), detail.instance.end.toEpochMilliseconds(), zone)
+        val marker = parseActivityGroupDescription(form.description).marker ?: throw ActivityGroupUnsafeException()
+        if (parsed.none { it.periodId == marker.periodId && it.memberId == marker.memberId }) throw ActivityGroupUnsafeException()
+        id to form
+    }
+    val steps = (masters + detached).map { (id, form) -> WeeklyActivityStep.Delete(id, form, allowExceptions = true) }
+    return writeActivity(calendarId, conflict.groupId, zone.id, steps)
 }

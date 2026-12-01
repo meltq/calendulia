@@ -2,6 +2,7 @@ package de.jeanlucmakiola.calendula.data.calendar
 
 import de.jeanlucmakiola.floret.time.toKotlinInstantFromEpochMillis
 import de.jeanlucmakiola.calendula.domain.EventInstance
+import de.jeanlucmakiola.calendula.domain.activityExactColor
 
 /**
  * Map an Events-table row (a search hit) to an [EventInstance]. Unlike the
@@ -19,7 +20,8 @@ internal fun ColumnReader.toSearchResult(): EventInstance? {
         .coerceAtLeast(dtStart)
 
     val title = getString(SearchProjection.IDX_TITLE).orEmpty()
-    val color = getIntOrNull(SearchProjection.IDX_EVENT_COLOR) ?: getInt(SearchProjection.IDX_CALENDAR_COLOR)
+    val exactColor = activityExactColor(getString(SearchProjection.IDX_DESCRIPTION))
+    val color = exactColor ?: getIntOrNull(SearchProjection.IDX_EVENT_COLOR) ?: getInt(SearchProjection.IDX_CALENDAR_COLOR)
     val eventId = getLong(SearchProjection.IDX_ID)
 
     return EventInstance(
@@ -36,5 +38,6 @@ internal fun ColumnReader.toSearchResult(): EventInstance? {
             !getString(SearchProjection.IDX_RDATE).isNullOrEmpty(),
         response = mapEventResponse(getInt(SearchProjection.IDX_SELF_ATTENDEE_STATUS)),
         status = eventStatus(SearchProjection.IDX_STATUS),
+        exactColor = exactColor != null,
     )
 }

@@ -111,7 +111,7 @@ fun eventPaint(event: EventInstance, dark: Boolean): EventPaint {
             titleWeight = FontWeight.Normal,
         )
     }
-    val fill = eventFill(event.color, dark, soften)
+    val fill = eventFill(event.color, dark, soften && !event.exactColor)
     return EventPaint(
         fill = fill,
         outline = null,

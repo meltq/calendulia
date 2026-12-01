@@ -104,7 +104,7 @@ data class MoveRequest(
  * re-derive (`BYDAY=MO,WE`, `2TH`, …), or the shift wouldn't carry the anchor
  * across the same midnights the occurrence crossed.
  */
-data class MoveScopePrompt(val occurrenceOnly: Boolean, val resize: Boolean = false, val isActivity: Boolean = false)
+data class MoveScopePrompt(val occurrenceOnly: Boolean, val resize: Boolean = false, val isActivity: Boolean = false, val oneOffActivity: Boolean = false)
 
 /** The inverse of a completed move, for the undo action. */
 data class MoveUndo(
@@ -325,6 +325,7 @@ class RescheduleViewModel @Inject constructor(
                     occurrenceOnly = !prepared.canRealign,
                     resize = prepared.isResize,
                     isActivity = prepared.activity !is LoadedWeeklyActivity.NotGrouped,
+                    oneOffActivity = (prepared.activity as? LoadedWeeklyActivity.Ready)?.selected?.marker?.oneOff == true,
                 )
             }
         }

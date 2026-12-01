@@ -310,9 +310,8 @@ fun EventForm.problems(deviceZone: TimeZone): Set<EventFormProblem> = buildSet {
         if (rrule != null && parseSimpleRecurrence(rrule, resolvedZone(deviceZone)) == null) {
             add(EventFormProblem.UnsupportedScheduleRecurrence)
         }
-        val allDays = weeklySchedules.flatMap { it.days }
         if (isAllDay || weeklySchedules.any { it.days.isEmpty() || (!it.endsNextDay && it.end <= it.start) } ||
-            allDays.distinct().size != allDays.size
+            hasDuplicateWeeklyTimes(weeklySchedules) || weeklySchedules.size > 32
         ) add(EventFormProblem.InvalidWeeklySchedule)
     }
     val endsTooEarly = if (isAllDay) {

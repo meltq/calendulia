@@ -81,6 +81,7 @@ fun WeeklyActivityScopeDialog(
     allowSeries: Boolean = true,
     reason: String? = null,
     allowSelectedSchedule: Boolean = true,
+    oneOff: Boolean = false,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -90,14 +91,14 @@ fun WeeklyActivityScopeDialog(
                 if (reason != null) Text(reason, style = MaterialTheme.typography.bodyMedium)
                 if (allowOccurrence) {
                     OptionCard(
-                        label = stringResource(R.string.event_delete_option_occurrence),
+                        label = stringResource(if (oneOff) R.string.event_multiple_only_this else R.string.event_delete_option_occurrence),
                         onClick = { onSelect(RecurringWriteScope.ThisEvent, false) },
                     )
                 }
                 if (allowSeries) {
-                    OptionCard(label = stringResource(R.string.weekly_activity_following_all), onClick = { onSelect(RecurringWriteScope.ThisAndFollowing, false) })
-                    OptionCard(label = stringResource(R.string.weekly_activity_all_all), onClick = { onSelect(RecurringWriteScope.AllEvents, false) })
-                    if (allowSelectedSchedule) {
+                    if (!oneOff) OptionCard(label = stringResource(R.string.weekly_activity_following_all), onClick = { onSelect(RecurringWriteScope.ThisAndFollowing, false) })
+                    OptionCard(label = stringResource(if (oneOff) R.string.event_multiple_all else R.string.weekly_activity_all_all), onClick = { onSelect(RecurringWriteScope.AllEvents, false) })
+                    if (allowSelectedSchedule && !oneOff) {
                         OptionCard(label = stringResource(R.string.weekly_activity_following_one), onClick = { onSelect(RecurringWriteScope.ThisAndFollowing, true) })
                         OptionCard(label = stringResource(R.string.weekly_activity_all_one), onClick = { onSelect(RecurringWriteScope.AllEvents, true) })
                     }

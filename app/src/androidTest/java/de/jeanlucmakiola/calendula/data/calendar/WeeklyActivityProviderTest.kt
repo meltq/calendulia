@@ -1,6 +1,9 @@
 package de.jeanlucmakiola.calendula.data.calendar
 
 import android.Manifest
+import android.content.ContentUris
+import android.content.ContentValues
+import android.provider.CalendarContract
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -25,6 +28,7 @@ import de.jeanlucmakiola.calendula.domain.WeeklyActivitySchedule
 import de.jeanlucmakiola.calendula.domain.WeeklyActivityStep
 import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.recurringActivityForms
+import de.jeanlucmakiola.calendula.domain.ONE_OFF_ACTIVITY_RULE
 import de.jeanlucmakiola.calendula.domain.restoreRecurringActivityForm
 import de.jeanlucmakiola.calendula.domain.toEditForm
 import de.jeanlucmakiola.calendula.domain.weeklyActivityForms
@@ -53,6 +57,187 @@ class WeeklyActivityProviderTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val source = AndroidCalendarDataSource(context)
     private val zone = TimeZone.UTC
+
+    @Test
+    fun exactActivityColorSurvivesCalendarProviderRead(): Unit = runBlocking {
+        val calendar = source.createLocalCalendar("exact-color-test", 0xFF336699.toInt(), null)
+        val repo = repository()
+        try {
+            val base = EventForm(calendarId = calendar, title = "Color", timezone = zone.id,
+                start = FormTime(LocalDateTime(2030, 1, 7, 9, 0)), end = FormTime(LocalDateTime(2030, 1, 7, 10, 0)),
+                rrule = "FREQ=WEEKLY;BYDAY=MO")
+            val rows = listOf(WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(9, 0), LocalTime(10, 0)))
+            val id = UUID.randomUUID()
+            val forms = recurringActivityForms(base, rows, id, zone).map { form ->
+                val parsed = parseActivityGroupDescription(form.description)
+                form.copy(description = de.jeanlucmakiola.calendula.domain.activityGroupDescription(parsed.text, requireNotNull(parsed.marker).copy(colorHex = "226F54")))
+            }
+            assertThat(repo.writeActivity(calendar, id, zone.id, forms.map(WeeklyActivityStep::Create))).isEqualTo(ActivityWriteResult.Complete)
+            val begin = LocalDateTime(2030, 1, 7, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val end = LocalDateTime(2030, 1, 8, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val event = source.instances(begin, end).single { it.calendarId == calendar }
+            assertThat(event.color).isEqualTo(0xFF226F54.toInt())
+            assertThat(event.exactColor).isTrue()
+            val detail = repo.eventDetail(event.eventId)
+            assertThat(detail.instance.color).isEqualTo(0xFF226F54.toInt())
+            assertThat(repo.loadWeeklyActivity(detail, zone)).isInstanceOf(LoadedWeeklyActivity.Ready::class.java)
+        } finally {
+            source.deleteCalendar(calendar)
+        }
+    }
+
+    @Test
+    fun deleteWholeActivityFromSyncedAccount(): Unit = runBlocking {
+        val resolver = context.contentResolver
+        val account = "test@example.invalid"
+        val uri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, account)
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, "com.google")
+            .build()
+        val values = ContentValues().apply {
+            put(CalendarContract.Calendars.ACCOUNT_NAME, account)
+            put(CalendarContract.Calendars.ACCOUNT_TYPE, "com.google")
+            put(CalendarContract.Calendars.NAME, "Delete test")
+            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "Delete test")
+            put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF336699.toInt())
+            put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+            put(CalendarContract.Calendars.OWNER_ACCOUNT, account)
+            put(CalendarContract.Calendars.VISIBLE, 1)
+            put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+        }
+        val calendar = ContentUris.parseId(requireNotNull(resolver.insert(uri, values)))
+        try {
+            val repo = repository()
+            val base = EventForm(calendarId = calendar, title = "Routine", timezone = zone.id,
+                start = FormTime(LocalDateTime(2030, 1, 7, 9, 0)), end = FormTime(LocalDateTime(2030, 1, 7, 9, 30)),
+                rrule = "FREQ=DAILY;COUNT=7")
+            val rows = listOf(WeeklyActivitySchedule(setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), LocalTime(17, 0), LocalTime(18, 0)))
+            val id = UUID.randomUUID()
+            val forms = recurringActivityForms(base, rows, id, zone)
+            assertThat(repo.writeActivity(calendar, id, zone.id, forms.map(WeeklyActivityStep::Create))).isEqualTo(ActivityWriteResult.Complete)
+            val begin = LocalDateTime(2030, 1, 7, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val end = LocalDateTime(2030, 1, 20, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val before = source.instances(begin, end).filter { it.calendarId == calendar }
+            assertThat(before).isNotEmpty()
+            assertThat(repo.deleteWeeklyActivity(before.first().eventId, before.first().start.toEpochMilliseconds(),
+                RecurringWriteScope.AllEvents, deviceZone = zone)).isEqualTo(ActivityWriteResult.Complete)
+            assertThat(source.instances(begin, end).filter { it.calendarId == calendar }).isEmpty()
+
+            // A sync adapter or another app may alter one linked series. Whole
+            // activity deletion remains safe when the identity manifest is intact.
+            val changedId = UUID.randomUUID()
+            val changedForms = recurringActivityForms(base, rows, changedId, zone)
+            assertThat(repo.writeActivity(calendar, changedId, zone.id, changedForms.map(WeeklyActivityStep::Create))).isEqualTo(ActivityWriteResult.Complete)
+            val members = repo.activityGroupMembers(calendar, changedId)
+            assertThat(members.size).isGreaterThan(1)
+            val changed = ContentValues().apply { put(CalendarContract.Events.RRULE, "FREQ=DAILY;COUNT=3") }
+            assertThat(resolver.update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, members.first()), changed, null, null)).isEqualTo(1)
+            val selected = repo.eventDetail(members.first())
+            assertThat(repo.loadWeeklyActivity(selected, zone)).isInstanceOf(LoadedWeeklyActivity.Conflict::class.java)
+            assertThat(repo.deleteWeeklyActivity(members.first(), selected.instance.start.toEpochMilliseconds(), RecurringWriteScope.AllEvents, deviceZone = zone))
+                .isEqualTo(ActivityWriteResult.Complete)
+            assertThat(repo.activityGroupMembers(calendar, changedId)).isEmpty()
+
+            val incompleteId = UUID.randomUUID()
+            val incompleteForms = recurringActivityForms(base, rows, incompleteId, zone)
+            assertThat(repo.writeActivity(calendar, incompleteId, zone.id, incompleteForms.map(WeeklyActivityStep::Create))).isEqualTo(ActivityWriteResult.Complete)
+            val incompleteMembers = repo.activityGroupMembers(calendar, incompleteId)
+            source.deleteEvent(incompleteMembers.first())
+            val remaining = incompleteMembers.drop(1)
+            val remainingDetail = repo.eventDetail(remaining.first())
+            val failure = runCatching {
+                repo.deleteWeeklyActivity(remaining.first(), remainingDetail.instance.start.toEpochMilliseconds(), RecurringWriteScope.AllEvents, deviceZone = zone)
+            }.exceptionOrNull()
+            assertThat(failure).isInstanceOf(ActivityGroupUnsafeException::class.java)
+            assertThat(repo.activityGroupMembers(calendar, incompleteId)).containsExactlyElementsIn(remaining)
+        } finally {
+            resolver.delete(ContentUris.withAppendedId(uri, calendar), null, null)
+        }
+    }
+
+    @Test
+    fun multipleTimesFollowRecurrenceAndDeleteOneSchedule(): Unit = runBlocking {
+        val calendar = source.createLocalCalendar("recurring-times-test", 0xFF336699.toInt(), null)
+        val repo = repository()
+        try {
+            val base = EventForm(calendarId = calendar, title = "Routine", timezone = zone.id,
+                start = FormTime(LocalDateTime(2030, 1, 7, 9, 0)), end = FormTime(LocalDateTime(2030, 1, 7, 9, 30)),
+                rrule = "FREQ=DAILY;INTERVAL=2;COUNT=4")
+            val rows = listOf(
+                WeeklyActivitySchedule(DayOfWeek.entries.toSet(), LocalTime(9, 0), LocalTime(9, 30)),
+                WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY), LocalTime(17, 0), LocalTime(18, 0)),
+            )
+            val groupId = UUID.randomUUID()
+            val forms = recurringActivityForms(base, rows, groupId, zone)
+            assertThat(repo.writeActivity(calendar, groupId, zone.id, forms.map(WeeklyActivityStep::Create))).isEqualTo(ActivityWriteResult.Complete)
+            val start = LocalDateTime(2030, 1, 7, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val end = LocalDateTime(2030, 1, 17, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val visible = source.instances(start, end).filter { it.calendarId == calendar }
+            assertThat(visible.map { it.start.toLocalDateTime(zone) }).containsExactly(
+                LocalDateTime(2030, 1, 7, 9, 0), LocalDateTime(2030, 1, 7, 17, 0),
+                LocalDateTime(2030, 1, 9, 9, 0), LocalDateTime(2030, 1, 9, 17, 0),
+                LocalDateTime(2030, 1, 11, 9, 0), LocalDateTime(2030, 1, 13, 9, 0))
+            val selected = visible.first { it.start.toLocalDateTime(zone) == LocalDateTime(2030, 1, 7, 17, 0) }
+            assertThat(repo.deleteWeeklyActivity(selected.eventId, selected.start.toEpochMilliseconds(), RecurringWriteScope.AllEvents,
+                selectedScheduleOnly = true, deviceZone = zone)).isEqualTo(ActivityWriteResult.Complete)
+            val remaining = source.instances(start, end).filter { it.calendarId == calendar }
+            assertThat(remaining.map { it.start.toLocalDateTime(zone) }).containsExactly(
+                LocalDateTime(2030, 1, 7, 9, 0), LocalDateTime(2030, 1, 9, 9, 0),
+                LocalDateTime(2030, 1, 11, 9, 0), LocalDateTime(2030, 1, 13, 9, 0))
+            assertThat(repo.loadWeeklyActivity(repo.eventDetail(remaining.first().eventId), zone)).isInstanceOf(LoadedWeeklyActivity.Ready::class.java)
+        } finally {
+            source.deleteCalendar(calendar)
+        }
+    }
+
+    @Test
+    fun multipleOneOffTimesStayLinkedAndDoNotRepeat(): Unit = runBlocking {
+        val calendar = source.createLocalCalendar("one-off-times-test", 0xFF336699.toInt(), null)
+        val repo = repository()
+        try {
+            val base = EventForm(calendarId = calendar, title = "Routine", timezone = zone.id,
+                start = FormTime(LocalDateTime(2030, 1, 7, 9, 0)), end = FormTime(LocalDateTime(2030, 1, 7, 9, 30)),
+                rrule = ONE_OFF_ACTIVITY_RULE)
+            val rows = listOf(
+                WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(9, 0), LocalTime(9, 30)),
+                WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(17, 0), LocalTime(18, 0)),
+            )
+            val groupId = UUID.randomUUID()
+            val forms = recurringActivityForms(base, rows, groupId, zone, oneOff = true)
+            assertThat(repo.writeActivity(calendar, groupId, zone.id, forms.map(WeeklyActivityStep::Create))).isEqualTo(ActivityWriteResult.Complete)
+            val start = LocalDateTime(2030, 1, 7, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val end = LocalDateTime(2030, 1, 10, 0, 0).toInstant(zone).toEpochMilliseconds()
+            val visible = source.instances(start, end).filter { it.calendarId == calendar }
+            assertThat(visible.map { it.start.toLocalDateTime(zone) }).containsExactly(
+                LocalDateTime(2030, 1, 7, 9, 0), LocalDateTime(2030, 1, 7, 17, 0))
+            val detail = repo.eventDetail(visible.first().eventId)
+            val loaded = repo.loadWeeklyActivity(detail, zone) as LoadedWeeklyActivity.Ready
+            val original = detail.toEditForm(visible.first().start.toEpochMilliseconds(), visible.first().end.toEpochMilliseconds(), zone)
+            val logical = requireNotNull(restoreRecurringActivityForm(original, loaded.selected.marker))
+            val edited = logical.copy(title = "Updated", weeklySchedules = logical.weeklySchedules +
+                WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(20, 0), LocalTime(20, 30)))
+            assertThat(repo.updateWeeklyActivity(detail, visible.first().start.toEpochMilliseconds(), original, edited,
+                RecurringWriteScope.AllEvents, false, zone, expected = loaded)).isEqualTo(ActivityWriteResult.Complete)
+            val updated = source.instances(start, end).filter { it.calendarId == calendar }
+            assertThat(updated.map { it.start.toLocalDateTime(zone) }).containsExactly(
+                LocalDateTime(2030, 1, 7, 9, 0), LocalDateTime(2030, 1, 7, 17, 0), LocalDateTime(2030, 1, 7, 20, 0))
+            assertThat(updated.map { it.title }).containsExactly("Updated", "Updated", "Updated")
+            val updatedDetail = repo.eventDetail(updated.first().eventId)
+            assertThat(repo.loadWeeklyActivity(updatedDetail, zone)).isInstanceOf(LoadedWeeklyActivity.Ready::class.java)
+            val first = updated.first { it.start.toLocalDateTime(zone).hour == 9 }
+            assertThat(repo.deleteWeeklyActivity(first.eventId, first.start.toEpochMilliseconds(), RecurringWriteScope.AllEvents,
+                selectedScheduleOnly = true, deviceZone = zone)).isEqualTo(ActivityWriteResult.Complete)
+            val remaining = source.instances(start, end).filter { it.calendarId == calendar }
+            assertThat(remaining.map { it.start.toLocalDateTime(zone).hour }).containsExactly(17, 20)
+            assertThat(repo.loadWeeklyActivity(repo.eventDetail(remaining.first().eventId), zone)).isInstanceOf(LoadedWeeklyActivity.Ready::class.java)
+            assertThat(repo.deleteWeeklyActivity(remaining.first().eventId, remaining.first().start.toEpochMilliseconds(), RecurringWriteScope.AllEvents, deviceZone = zone))
+                .isEqualTo(ActivityWriteResult.Complete)
+            assertThat(source.instances(start, end).filter { it.calendarId == calendar }).isEmpty()
+        } finally {
+            source.deleteCalendar(calendar)
+        }
+    }
 
     @Test
     fun groupWrites_updateOrdinaryAndRecurringOccurrences(): Unit = runBlocking {

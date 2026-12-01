@@ -49,7 +49,8 @@ import de.jeanlucmakiola.calendula.domain.WeeklyActivitySchedule
 import de.jeanlucmakiola.calendula.domain.FormTime
 import de.jeanlucmakiola.calendula.domain.restoreRecurringActivityForm
 import de.jeanlucmakiola.calendula.domain.recurringActivityForms
-import de.jeanlucmakiola.calendula.domain.weeklyActivityTimeOn
+import de.jeanlucmakiola.calendula.domain.weeklyActivityTimesOn
+import de.jeanlucmakiola.calendula.domain.ONE_OFF_ACTIVITY_RULE
 import de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription
 import de.jeanlucmakiola.calendula.domain.activityGroupDescription
 import de.jeanlucmakiola.calendula.domain.WeeklyActivityStep
@@ -81,6 +82,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.DatePeriod
+import kotlinx.datetime.plus
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toInstant
@@ -350,13 +353,16 @@ class EventEditViewModel @Inject constructor(
             autofocusTitle = external.autofocusTitle,
             // A modified-occurrence exception can't carry its own rule, so
             // the scope dialog drops "only this event" after a rule change.
-            recurrenceChanged = local.editTarget != null &&
-                resolved.rrule != ((activity as? LoadedWeeklyActivity.Ready)?.selected?.marker?.recurrence ?: local.editTarget.original.rrule),
+            recurrenceChanged = local.editTarget != null && resolved.rrule !=
+                ((activity as? LoadedWeeklyActivity.Ready)?.selected?.marker?.let { if (it.oneOff) null else it.recurrence }
+                    ?: if ((activity as? LoadedWeeklyActivity.Ready)?.selected?.marker?.oneOff == true) null else local.editTarget.original.rrule),
             offerCancelled = local.editTarget?.original?.status == EventStatus.Cancelled,
             colorPalette = palette,
             allowColorOnUnsupportedCalendars = external.allowColorOnUnsupported,
             isWeeklyActivity = activity !is LoadedWeeklyActivity.NotGrouped,
             isRecurrenceAwareActivity = (activity as? LoadedWeeklyActivity.Ready)?.selected?.marker?.recurrence != null,
+            isOneOffActivity = (activity as? LoadedWeeklyActivity.Ready)?.selected?.marker?.oneOff == true,
+            convertingToActivity = local.editTarget != null && activity is LoadedWeeklyActivity.NotGrouped && resolved.weeklySchedules.isNotEmpty(),
             weeklyActivityConflict = activity is LoadedWeeklyActivity.Conflict,
             weeklyScheduleChanged = activity is LoadedWeeklyActivity.Ready &&
                 resolved.weeklySchedules != activity.selected.schedules,
@@ -737,19 +743,26 @@ class EventEditViewModel @Inject constructor(
     fun setAccessLevel(value: AccessLevel) = edit { it.copy(accessLevel = value) }
 
     /** Pick a palette colour (round-trips via its key); [argb] is its swatch. */
-    fun setColorKey(key: String, argb: Int) = edit { it.copy(colorKey = key, color = argb) }
+    fun setColorKey(key: String, argb: Int) = edit { it.withActivityExactColor(null).copy(colorKey = key, color = argb) }
 
     /** Pick a raw colour (local / opted-in calendars), clearing any palette key. */
-    fun setColorRaw(argb: Int) = edit { it.copy(colorKey = null, color = argb) }
+    fun setColorRaw(argb: Int) = edit { it.withActivityExactColor(argb).copy(colorKey = null, color = argb) }
 
     /** Clear the colour so the event inherits its calendar's. */
-    fun clearColor() = edit { it.copy(colorKey = null, color = null) }
+    fun clearColor() = edit { it.withActivityExactColor(null).copy(colorKey = null, color = null) }
+
+    private fun EventForm.withActivityExactColor(argb: Int?): EventForm {
+        val parsed = parseActivityGroupDescription(description)
+        val marker = parsed.marker ?: return this
+        val hex = argb?.let { (it and 0xffffff).toString(16).padStart(6, '0').uppercase() }
+        return copy(description = activityGroupDescription(parsed.text, marker.copy(colorHex = hex), parsed.originalOccurrenceMillis))
+    }
 
     /** Bare RRULE value from the recurrence picker; null = does not repeat. */
     fun setRecurrence(rrule: String?) = edit { it.copy(rrule = rrule) }
 
     fun setWeeklySchedules(schedules: List<WeeklyActivitySchedule>) = edit {
-        val recurrenceAware = _editTarget.value == null || (_activity.value as? LoadedWeeklyActivity.Ready)?.selected?.marker?.recurrence != null
+        val recurrenceAware = _activity.value is LoadedWeeklyActivity.NotGrouped || (_activity.value as? LoadedWeeklyActivity.Ready)?.selected?.marker?.recurrence != null
         it.copy(weeklySchedules = schedules, rrule = if (schedules.isEmpty() || recurrenceAware) it.rrule else null)
     }
 
@@ -839,7 +852,12 @@ class EventEditViewModel @Inject constructor(
         // notes, location) live on the series row — never offer the scope dialog,
         // which would split the series into an exception the sync then reverts.
         // A cancelled one only saves as the whole series (#388).
-        if (target != null && (target.original.rrule != null || _activity.value is LoadedWeeklyActivity.Ready) &&
+        val convertingToActivity = target != null && _activity.value is LoadedWeeklyActivity.NotGrouped && form.weeklySchedules.isNotEmpty()
+        if (convertingToActivity && target?.original?.rrule != null) {
+            _saveState.value = SaveUiState.AwaitingScope
+            return
+        }
+        if (target != null && !convertingToActivity && (target.original.rrule != null || _activity.value is LoadedWeeklyActivity.Ready) &&
             !current.isManaged && !movingCalendar &&
             form.canSaveApartFromSeries()
         ) {
@@ -916,8 +934,21 @@ class EventEditViewModel @Inject constructor(
                     if (form.weeklySchedules.isEmpty()) {
                         repository.createEvent(form)
                     } else if (form.rrule == null) {
-                        val (start, end) = weeklyActivityTimeOn(form, form.weeklySchedules, form.start.date)
-                        repository.createEvent(form.copy(start = FormTime(start), end = FormTime(end), weeklySchedules = emptyList()))
+                        val times = weeklyActivityTimesOn(form, form.weeklySchedules, form.start.date)
+                        if (times.size == 1) {
+                            val (start, end) = times.single()
+                            repository.createEvent(form.copy(start = FormTime(start), end = FormTime(end), weeklySchedules = emptyList()))
+                        } else {
+                            val groupId = java.util.UUID.randomUUID()
+                            val forms = recurringActivityForms(form.copy(rrule = ONE_OFF_ACTIVITY_RULE), form.weeklySchedules,
+                                groupId, zone = form.resolvedZone(zoneSource.current()), oneOff = true)
+                            val written = repository.writeActivity(requireNotNull(form.calendarId), groupId, zoneSource.current().id,
+                                forms.map(WeeklyActivityStep::Create))
+                            if (!handleActivityWrite(written)) {
+                                settle(_saveState.value)
+                                return@launch
+                            }
+                        }
                     } else {
                         val groupId = java.util.UUID.randomUUID()
                         val forms = recurringActivityForms(
@@ -933,6 +964,30 @@ class EventEditViewModel @Inject constructor(
                         }
                     }
                     prefs.setLastUsedCalendarId(requireNotNull(form.calendarId))
+                } else if (_activity.value is LoadedWeeklyActivity.NotGrouped && form.weeklySchedules.isNotEmpty()) {
+                    val detail = repository.eventDetail(target.eventId)
+                    if (detail.isException || (target.original.rrule != null && form.rrule != null && form.start.date != target.original.start.date)) {
+                        throw ActivityGroupEditException(WeeklyActivityPlanProblem.UnsupportedDates)
+                    }
+                    val safety = repository.activitySeriesSafety(target.eventId)
+                    if (safety.hasExceptions || safety.hasAdditionalDates) {
+                        throw ActivityGroupEditException(WeeklyActivityPlanProblem.ExceptionsNeedReview)
+                    }
+                    val master = detail.toEditForm(detail.instance.start.toEpochMilliseconds(), detail.instance.end.toEpochMilliseconds(), target.zone)
+                    val anchor = if (target.original.rrule != null && form.rrule != null) master.start.date else form.start.date
+                    val endsNextDay = form.end.date > form.start.date
+                    val endDate = if (endsNextDay) anchor.plus(DatePeriod(days = 1)) else anchor
+                    val base = form.copy(start = FormTime(LocalDateTime(anchor, form.start.time)),
+                        end = FormTime(LocalDateTime(endDate, form.end.time)), rrule = form.rrule ?: ONE_OFF_ACTIVITY_RULE)
+                    val groupId = java.util.UUID.randomUUID()
+                    val forms = recurringActivityForms(base, form.weeklySchedules, groupId,
+                        zone = base.resolvedZone(zoneSource.current()), oneOff = form.rrule == null)
+                    val written = repository.writeActivity(requireNotNull(form.calendarId), groupId, zoneSource.current().id,
+                        forms.map(WeeklyActivityStep::Create) + WeeklyActivityStep.Delete(target.eventId, master))
+                    if (!handleActivityWrite(written)) {
+                        settle(_saveState.value)
+                        return@launch
+                    }
                 } else if (_activity.value is LoadedWeeklyActivity.Ready && scope != RecurringWriteScope.ThisEvent) {
                     val activity = _activity.value as LoadedWeeklyActivity.Ready
                     val freshDetail = repository.eventDetail(target.eventId)

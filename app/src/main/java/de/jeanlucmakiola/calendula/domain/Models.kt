@@ -75,6 +75,8 @@ data class EventInstance(
     val response: EventResponse = EventResponse.Going,
     /** The event's own Confirmed / Tentative / Cancelled (`Events.STATUS`, #388). */
     val status: EventStatus = EventStatus.Confirmed,
+    /** A synced activity color that should be painted without color softening. */
+    val exactColor: Boolean = false,
 )
 
 /**

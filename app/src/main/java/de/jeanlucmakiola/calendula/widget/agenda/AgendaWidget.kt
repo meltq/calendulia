@@ -600,8 +600,8 @@ private fun AgendaRow.Event.dimmed(data: AgendaWidgetData.Ready): Boolean =
 private fun AgendaRow.Event.fill(data: AgendaWidgetData.Ready): EventFill {
     val dimmed = dimmed(data)
     return EventFill(
-        day = widgetEventFill(event.color, dark = false, data.soften, dimmed),
-        night = widgetEventFill(event.color, dark = true, data.soften, dimmed),
+        day = widgetEventFill(event.color, dark = false, data.soften && !event.exactColor, dimmed),
+        night = widgetEventFill(event.color, dark = true, data.soften && !event.exactColor, dimmed),
         dimmed = dimmed,
     )
 }

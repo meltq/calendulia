@@ -188,20 +188,20 @@ fun EventDetailScreen(
                 onBack()
             }
             DeleteUiState.Failed -> {
+                scope.launch { snackbarHostState.showSnackbar(deleteFailedMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeDeleteResult()
-                snackbarHostState.showSnackbar(deleteFailedMessage)
             }
             DeleteUiState.NeedsPermission -> {
+                scope.launch { snackbarHostState.showSnackbar(writeDeniedMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeDeleteResult()
-                snackbarHostState.showSnackbar(writeDeniedMessage)
             }
             DeleteUiState.ActivityUnsafe -> {
+                scope.launch { snackbarHostState.showSnackbar(activityUnsafeMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeDeleteResult()
-                snackbarHostState.showSnackbar(activityUnsafeMessage, duration = SnackbarDuration.Long)
             }
             DeleteUiState.ActivityNeedsReview -> {
+                scope.launch { snackbarHostState.showSnackbar(activityReviewMessage, duration = SnackbarDuration.Long) }
                 viewModel.consumeDeleteResult()
-                snackbarHostState.showSnackbar(activityReviewMessage, duration = SnackbarDuration.Long)
             }
             DeleteUiState.Idle, DeleteUiState.Deleting -> Unit
         }
@@ -291,10 +291,12 @@ fun EventDetailScreen(
 
     val loaded = state
     if (showDeleteDialog && loaded is EventDetailUiState.Success) {
-        val isActivity = parseActivityGroupDescription(loaded.detail.description.orEmpty()).groupId != null
+        val activity = parseActivityGroupDescription(loaded.detail.description.orEmpty())
+        val isActivity = activity.groupId != null
         DeleteEventDialog(
             isRecurring = !loaded.detail.rrule.isNullOrBlank() || isActivity,
             isActivity = isActivity,
+            isOneOffActivity = activity.marker?.oneOff == true,
             onConfirmActivity = { scope, selectedOnly ->
                 showDeleteDialog = false
                 viewModel.delete(scope, selectedOnly)
@@ -559,7 +561,7 @@ private fun EventDetailContent(
         }
 
         // Recurrence (conditional) — humanised from the RRULE.
-        detail.rrule?.takeIf { it.isNotBlank() }?.let { rrule ->
+        detail.rrule?.takeIf { it.isNotBlank() && parseActivityGroupDescription(detail.description.orEmpty()).marker?.oneOff != true }?.let { rrule ->
             Spacer(Modifier.height(gap))
             IconInfoCard(
                 icon = Icons.Default.Repeat,

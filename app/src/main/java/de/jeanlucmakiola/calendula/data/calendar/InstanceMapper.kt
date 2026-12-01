@@ -5,6 +5,7 @@ import android.provider.CalendarContract
 import android.util.Log
 import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.EventResponse
+import de.jeanlucmakiola.calendula.domain.activityExactColor
 
 private const val TAG = "InstanceMapper"
 
@@ -25,7 +26,8 @@ internal fun ColumnReader.toEventInstance(): EventInstance? {
     // string, so it belongs to the UI layer where it can be localised (#321).
     val title = getString(InstanceProjection.IDX_TITLE).orEmpty()
 
-    val color = getIntOrNull(InstanceProjection.IDX_EVENT_COLOR) ?: getInt(InstanceProjection.IDX_CALENDAR_COLOR)
+    val exactColor = activityExactColor(getString(InstanceProjection.IDX_DESCRIPTION))
+    val color = exactColor ?: getIntOrNull(InstanceProjection.IDX_EVENT_COLOR) ?: getInt(InstanceProjection.IDX_CALENDAR_COLOR)
 
     return EventInstance(
         instanceId = getLong(InstanceProjection.IDX_INSTANCE_ID),
@@ -39,6 +41,7 @@ internal fun ColumnReader.toEventInstance(): EventInstance? {
         location = getString(InstanceProjection.IDX_LOCATION),
         response = mapEventResponse(getInt(InstanceProjection.IDX_SELF_ATTENDEE_STATUS)),
         status = eventStatus(InstanceProjection.IDX_STATUS),
+        exactColor = exactColor != null,
     )
 }
 

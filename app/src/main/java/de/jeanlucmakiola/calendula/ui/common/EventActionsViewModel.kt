@@ -32,7 +32,7 @@ import kotlin.coroutines.cancellation.CancellationException
 import javax.inject.Inject
 
 /** A delete waiting on its confirmation dialog. */
-data class DeletePrompt(val event: EventInstance, val isRecurring: Boolean, val isActivity: Boolean = false)
+data class DeletePrompt(val event: EventInstance, val isRecurring: Boolean, val isActivity: Boolean = false, val isOneOffActivity: Boolean = false)
 
 /** How an action on a selected event ended, when it has something to say. */
 enum class EventActionFailure { LoadFailed, ShareFailed, DeleteFailed, WriteDenied, Gone, ActivityUnsafe, ActivityNeedsReview }
@@ -80,8 +80,9 @@ class EventActionsViewModel @Inject constructor(
     fun requestDelete(event: EventInstance) {
         viewModelScope.launch {
             val detail = load(event) ?: return@launch
-            val activity = parseActivityGroupDescription(detail.description.orEmpty()).groupId != null
-            _deletePrompt.value = DeletePrompt(event, isRecurring = !detail.rrule.isNullOrBlank() || activity, isActivity = activity)
+            val parsed = parseActivityGroupDescription(detail.description.orEmpty())
+            val activity = parsed.groupId != null
+            _deletePrompt.value = DeletePrompt(event, isRecurring = !detail.rrule.isNullOrBlank() || activity, isActivity = activity, isOneOffActivity = parsed.marker?.oneOff == true)
         }
     }
 

@@ -5,6 +5,7 @@ import com.google.common.truth.Truth.assertThat
 import de.jeanlucmakiola.calendula.MainDispatcherExtension
 import de.jeanlucmakiola.calendula.data.calendar.FakeCalendarDataSource
 import de.jeanlucmakiola.calendula.data.calendar.NoSuchEventException
+import de.jeanlucmakiola.calendula.data.calendar.ActivitySeriesSafety
 import de.jeanlucmakiola.calendula.data.ics.IcsExporter
 import de.jeanlucmakiola.calendula.data.prefs.CalendarPrefs
 import de.jeanlucmakiola.calendula.data.prefs.SettingsPrefs
@@ -39,6 +40,7 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.toLocalDateTime
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
@@ -133,6 +135,107 @@ class EventEditViewModelTest {
         assertThat(markers.map { it.memberId }.distinct()).hasSize(4)
         assertThat(markers.map { it.memberCount }).containsExactly(4, 4, 4, 4)
         assertThat(markers.map { it.recurrence }).containsExactly("FREQ=DAILY;INTERVAL=2;COUNT=4", "FREQ=DAILY;INTERVAL=2;COUNT=4", "FREQ=DAILY;INTERVAL=2;COUNT=4", "FREQ=DAILY;INTERVAL=2;COUNT=4")
+        job.cancel()
+    }
+
+    @Test
+    fun `non recurring event creates linked times for the selected date`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val fake = FakeCalendarDataSource().apply { calendarsResult = listOf(cal(1L)) }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openNew(LocalDate(2026, 11, 23), startMinutes = 9 * 60)
+        advanceUntilIdle()
+        vm.setTitle("Routine")
+        vm.setWeeklySchedules(listOf(
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(17, 0), LocalTime(18, 0)),
+        ))
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.Saved)
+        assertThat(fake.insertedForms.map { it.start.time }).containsExactly(LocalTime(9, 0), LocalTime(17, 0)).inOrder()
+        assertThat(fake.insertedForms.map { parseActivityGroupDescription(it.description).marker?.oneOff }).containsExactly(true, true)
+        job.cancel()
+    }
+
+    @Test
+    fun `adding multiple times to an existing event converts it into a linked activity`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val existing = detail(calendarId = 1L)
+        val fake = FakeCalendarDataSource().apply {
+            calendarsResult = listOf(cal(1L))
+            eventDetailResult = { existing }
+        }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openForEdit(42L, beginMillis, endMillis)
+        advanceUntilIdle()
+        val date = vm.state.value!!.form.start.date
+        vm.setWeeklySchedules(listOf(
+            WeeklyActivitySchedule(setOf(date.dayOfWeek), LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(setOf(date.dayOfWeek), LocalTime(17, 0), LocalTime(18, 0)),
+        ))
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.Saved)
+        assertThat(fake.insertedForms.map { it.start.time }).containsExactly(LocalTime(9, 0), LocalTime(17, 0)).inOrder()
+        assertThat(fake.deletedEventIds).containsExactly(42L)
+        assertThat(fake.insertedForms.map { parseActivityGroupDescription(it.description).marker?.oneOff }).containsExactly(true, true)
+        job.cancel()
+    }
+
+    @Test
+    fun `converting an existing recurring event keeps its original anchor`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val existing = detail(calendarId = 1L, rrule = "FREQ=DAILY;COUNT=3")
+        val fake = FakeCalendarDataSource().apply {
+            calendarsResult = listOf(cal(1L))
+            eventDetailResult = { existing }
+        }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openForEdit(42L, beginMillis + 86_400_000, endMillis + 86_400_000)
+        advanceUntilIdle()
+        vm.setWeeklySchedules(listOf(
+            WeeklyActivitySchedule(DayOfWeek.entries.toSet(), LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(DayOfWeek.entries.toSet(), LocalTime(17, 0), LocalTime(18, 0)),
+        ))
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.AwaitingScope)
+        vm.saveWithScope(RecurringWriteScope.AllEvents)
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.Saved)
+        assertThat(fake.insertedForms.minOf { it.start.date }).isEqualTo(existing.instance.start.toLocalDateTime(TimeZone.UTC).date)
+        assertThat(fake.deletedEventIds).containsExactly(42L)
+        job.cancel()
+    }
+
+    @Test
+    fun `converting an existing series with exceptions is blocked before writes`(@TempDir tempDir: Path) = runTest(dispatcher) {
+        val existing = detail(calendarId = 1L, rrule = "FREQ=DAILY;COUNT=3")
+        val fake = FakeCalendarDataSource().apply {
+            calendarsResult = listOf(cal(1L))
+            eventDetailResult = { existing }
+            activitySeriesSafetyResult = { ActivitySeriesSafety(hasExceptions = true, hasAdditionalDates = false) }
+        }
+        val vm = viewModel(tempDir, fake, zones = FakeZoneSource(TimeZone.UTC))
+        val job = activate(vm)
+        vm.openForEdit(42L, beginMillis, endMillis)
+        advanceUntilIdle()
+        vm.setWeeklySchedules(listOf(
+            WeeklyActivitySchedule(DayOfWeek.entries.toSet(), LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(DayOfWeek.entries.toSet(), LocalTime(17, 0), LocalTime(18, 0)),
+        ))
+        advanceUntilIdle()
+        vm.save()
+        advanceUntilIdle()
+        vm.saveWithScope(RecurringWriteScope.AllEvents)
+        advanceUntilIdle()
+        assertThat(vm.state.value?.saveState).isEqualTo(SaveUiState.ActivityProblem(ActivityEditIssue.Exceptions))
+        assertThat(fake.insertedForms).isEmpty()
+        assertThat(fake.deletedEventIds).isEmpty()
         job.cancel()
     }
 

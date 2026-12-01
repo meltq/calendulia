@@ -24,6 +24,7 @@ class InstanceMapperTest {
         location: String? = null,
         selfAttendeeStatus: Int = CalendarContract.Attendees.ATTENDEE_STATUS_NONE,
         status: Int? = null,
+        description: String? = null,
     ): MapColumnReader = MapColumnReader(
         InstanceProjection.IDX_INSTANCE_ID to instanceId,
         InstanceProjection.IDX_EVENT_ID to eventId,
@@ -37,7 +38,21 @@ class InstanceMapperTest {
         InstanceProjection.IDX_LOCATION to location,
         InstanceProjection.IDX_SELF_ATTENDEE_STATUS to selfAttendeeStatus,
         InstanceProjection.IDX_STATUS to status,
+        InstanceProjection.IDX_DESCRIPTION to description,
     )
+
+    @Test
+    fun `activity marker color is used exactly for calendar instances`() {
+        val marker = de.jeanlucmakiola.calendula.domain.ActivityGroupMarker(
+            java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), 1,
+            kotlinx.datetime.LocalDate(2026, 12, 1), colorHex = "226F54",
+        )
+        val description = de.jeanlucmakiola.calendula.domain.activityGroupDescription("Notes", marker)
+        val event = requireNotNull(reader(description = description).toEventInstance())
+        assertThat(event.color).isEqualTo(0xFF226F54.toInt())
+        assertThat(event.exactColor).isTrue()
+        assertThat(de.jeanlucmakiola.calendula.domain.parseActivityGroupDescription(description).text).isEqualTo("Notes")
+    }
 
     @Test
     fun `happy path - non-allday event`() {

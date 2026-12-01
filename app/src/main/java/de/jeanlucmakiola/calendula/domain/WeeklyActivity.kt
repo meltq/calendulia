@@ -9,6 +9,9 @@ import kotlinx.datetime.plus
 import kotlinx.datetime.toJavaLocalDateTime
 import java.util.UUID
 
+/** Provider rule used to retain linked, non-repeating occurrences as a group. */
+const val ONE_OFF_ACTIVITY_RULE = "FREQ=DAILY;COUNT=1"
+
 /** One set of weekdays sharing the same wall-clock time range. */
 data class WeeklyActivitySchedule(
     val days: Set<DayOfWeek>,
@@ -18,6 +21,12 @@ data class WeeklyActivitySchedule(
     /** Stable series identity while editing an existing period. */
     val memberId: UUID? = null,
 )
+
+/** Duplicate ranges on any shared day would create indistinguishable events. */
+fun hasDuplicateWeeklyTimes(rows: List<WeeklyActivitySchedule>): Boolean = rows.indices.any { i ->
+    rows.drop(i + 1).any { other -> rows[i].days.any { it in other.days } && rows[i].start == other.start &&
+        rows[i].end == other.end && rows[i].endsNextDay == other.endsNextDay }
+}
 
 data class ActivityScheduleSpec(
     val defaultStart: LocalTime,
@@ -43,8 +52,7 @@ fun decodeActivityScheduleSpec(encoded: String): ActivityScheduleSpec? = runCatc
         require(days.isNotEmpty() && days.size == row[3].length)
         WeeklyActivitySchedule(days, LocalTime.parse(row[0]), LocalTime.parse(row[1]), next(row[2]))
     }
-    val allDays = overrides.flatMap { it.days }
-    require(allDays.size == allDays.distinct().size)
+    require(!hasDuplicateWeeklyTimes(overrides))
     ActivityScheduleSpec(LocalTime.parse(rows[0][0]), LocalTime.parse(rows[0][1]), next(rows[0][2]), overrides)
 }.getOrNull()
 
@@ -57,8 +65,11 @@ fun restoreRecurringActivityForm(occurrence: EventForm, marker: ActivityGroupMar
     return occurrence.copy(
         start = FormTime(LocalDateTime(date, spec.defaultStart)),
         end = FormTime(LocalDateTime(endDate, spec.defaultEnd)),
-        rrule = rule,
-        weeklySchedules = spec.overrides.map { if (date.dayOfWeek in it.days) it.copy(memberId = marker.memberId) else it },
+        rrule = if (marker.oneOff) null else rule,
+        weeklySchedules = spec.overrides.map {
+            if (date.dayOfWeek in it.days && it.start == occurrence.start.time && it.end == occurrence.end.time &&
+                it.endsNextDay == (occurrence.end.date > occurrence.start.date)) it.copy(memberId = marker.memberId) else it
+        },
     )
 }
 
@@ -68,7 +79,6 @@ fun weeklyActivitySchedulesWithDefault(
     overrides: List<WeeklyActivitySchedule>,
 ): List<WeeklyActivitySchedule> {
     val assigned = overrides.flatMap { it.days }
-    require(assigned.size == assigned.distinct().size)
     val remaining = DayOfWeek.entries.toSet() - assigned.toSet()
     if (remaining.isEmpty()) return overrides
     return overrides + WeeklyActivitySchedule(
@@ -85,9 +95,18 @@ fun weeklyActivityTimeOn(
     overrides: List<WeeklyActivitySchedule>,
     date: LocalDate,
 ): Pair<LocalDateTime, LocalDateTime> {
-    val schedule = weeklyActivitySchedulesWithDefault(form, overrides).single { date.dayOfWeek in it.days }
+    return weeklyActivityTimesOn(form, overrides, date).single()
+}
+
+/** Resolve every scheduled time for a date, or the default if it has no overrides. */
+fun weeklyActivityTimesOn(
+    form: EventForm,
+    overrides: List<WeeklyActivitySchedule>,
+    date: LocalDate,
+): List<Pair<LocalDateTime, LocalDateTime>> =
+    weeklyActivitySchedulesWithDefault(form, overrides).filter { date.dayOfWeek in it.days }.map { schedule ->
     val endDate = if (schedule.endsNextDay) date.plus(DatePeriod(days = 1)) else date
-    return LocalDateTime(date, schedule.start) to LocalDateTime(endDate, schedule.end)
+    LocalDateTime(date, schedule.start) to LocalDateTime(endDate, schedule.end)
 }
 
 /** Build the member forms for the selected recurrence and weekday times. */
@@ -100,21 +119,30 @@ fun recurringActivityForms(
     periodStart: LocalDate = form.start.date,
     endExclusive: LocalDate? = null,
     excludedDays: Set<DayOfWeek> = emptySet(),
+    oneOff: Boolean = false,
 ): List<EventForm> {
     val originalRule = requireNotNull(form.rrule)
+    require(decodeActivityScheduleSpec(encodeActivityScheduleSpec(form, schedules)) != null) { "Invalid or duplicate time ranges" }
+    require(!oneOff || originalRule == ONE_OFF_ACTIVITY_RULE)
     val recurrence = requireNotNull(parseSimpleRecurrence(originalRule, zone))
     val rules = when (recurrence.freq) {
         RecurrenceFreq.Daily, RecurrenceFreq.Weekly -> intervalWeekdaySeriesInPeriod(form.start.date, recurrence, zone, periodStart, endExclusive)
         RecurrenceFreq.Monthly, RecurrenceFreq.Yearly -> calendarWeekdaySeriesInPeriod(form.start.date, recurrence, zone, periodStart, endExclusive)
     }.filterKeys { it !in excludedDays }
-    val notes = parseActivityGroupDescription(form.description).text
-    return rules.entries.sortedBy { it.value.firstDate }.map { (_, rule) ->
-        val (start, end) = weeklyActivityTimeOn(form, schedules, rule.firstDate)
+    val parsedDescription = parseActivityGroupDescription(form.description)
+    val notes = parsedDescription.text
+    val occurrences = rules.entries.sortedBy { it.value.firstDate }.flatMap { (_, rule) ->
+        weeklyActivityTimesOn(form, schedules, rule.firstDate).map { span -> rule to span }
+    }
+    return occurrences.map { (rule, span) ->
+        val (start, end) = span
         val marker = ActivityGroupMarker(
-            groupId, periodId, UUID.randomUUID(), rules.size, periodStart, endExclusive,
+            groupId, periodId, UUID.randomUUID(), occurrences.size, periodStart, endExclusive,
             recurrence = originalRule, scheduleSpec = encodeActivityScheduleSpec(form, schedules),
             anchorDate = form.start.date.takeIf { it != periodStart },
             excludedDays = excludedDays,
+            oneOff = oneOff,
+            colorHex = parsedDescription.marker?.colorHex,
         )
         form.copy(
             start = FormTime(start), end = FormTime(end), rrule = rule.rrule,
@@ -142,7 +170,7 @@ sealed interface WeeklyActivityAssessment {
         val schedules: List<WeeklyActivitySchedule>,
     ) : WeeklyActivityAssessment
 
-    data class Conflict(val reason: WeeklyActivityConflict) : WeeklyActivityAssessment
+    data class Conflict(val reason: WeeklyActivityConflict, val diagnostic: String? = null) : WeeklyActivityAssessment
 }
 
 /**
@@ -168,7 +196,7 @@ fun assessWeeklyActivity(
     val markers = members.map { requireNotNull(parseActivityGroupDescription(it.form.description).marker) }
     if (members.size != marker.memberCount ||
         members.map { it.eventId }.distinct().size != members.size ||
-        markers.any { it.memberCount != marker.memberCount || it.startDate != marker.startDate || it.endExclusive != marker.endExclusive || it.recurrence != marker.recurrence || it.scheduleSpec != marker.scheduleSpec || it.anchorDate != marker.anchorDate || it.excludedDays != marker.excludedDays } ||
+        markers.any { it.memberCount != marker.memberCount || it.startDate != marker.startDate || it.endExclusive != marker.endExclusive || it.recurrence != marker.recurrence || it.scheduleSpec != marker.scheduleSpec || it.anchorDate != marker.anchorDate || it.excludedDays != marker.excludedDays || it.oneOff != marker.oneOff || it.colorHex != marker.colorHex } ||
         markers.map { it.memberId }.distinct().size != members.size ||
         markers.none { it.memberId == marker.memberId }
     ) return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.MissingOrDuplicateMember)
@@ -187,7 +215,7 @@ fun assessWeeklyActivity(
 
     if (marker.recurrence != null) {
         val spec = marker.scheduleSpec?.let(::decodeActivityScheduleSpec)
-            ?: return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence)
+            ?: return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence, "invalid schedule spec")
         val anchor = marker.anchorDate ?: marker.startDate
         val endDate = if (spec.defaultEndsNextDay) anchor.plus(DatePeriod(days = 1)) else anchor
         val base = reference.copy(
@@ -195,20 +223,31 @@ fun assessWeeklyActivity(
             end = FormTime(LocalDateTime(endDate, spec.defaultEnd)),
             rrule = marker.recurrence,
         )
-        val expected = runCatching { recurringActivityForms(base, spec.overrides, marker.groupId, base.resolvedZone(zone), periodStart = marker.startDate, endExclusive = marker.endExclusive, excludedDays = marker.excludedDays) }
-            .getOrNull() ?: return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence)
+        val expected = runCatching { recurringActivityForms(base, spec.overrides, marker.groupId, base.resolvedZone(zone), periodStart = marker.startDate, endExclusive = marker.endExclusive, excludedDays = marker.excludedDays, oneOff = marker.oneOff) }
+            .getOrNull() ?: return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence, "cannot regenerate schedules")
         fun signature(form: EventForm): Triple<FormTime, FormTime, List<String>?> = Triple(
             form.start, form.end,
-            form.rrule?.let { rule -> rruleParts(rule).map { part ->
+            form.rrule?.let { rule -> rruleParts(rule).filterNot { part ->
+                part.key.equals("WKST", ignoreCase = true) && part.value.equals("MO", ignoreCase = true)
+            }.map { part ->
                 val value = if (part.key == "BYDAY") part.value.uppercase().split(',').sorted().joinToString(",") else part.value.uppercase()
                 "${part.key}=$value"
             }.sorted() },
         )
         if (expected.map(::signature).toSet() != members.map { signature(it.form) }.toSet() || expected.size != members.size) {
-            return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence)
+            val actual = members.map { signature(it.form) }
+            val generated = expected.map(::signature)
+            return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence,
+                "signature mismatch: expected=${generated.size}, actual=${actual.size}, " +
+                    "startTimesMatch=${generated.map { it.first.time }.sorted().toSet() == actual.map { it.first.time }.sorted().toSet()}, " +
+                    "rulesMatch=${generated.map { it.third }.toSet() == actual.map { it.third }.toSet()}")
         }
-        val selectedDay = members.first { parseActivityGroupDescription(it.form.description).marker?.memberId == marker.memberId }.form.start.date.dayOfWeek
-        val rows = spec.overrides.map { if (selectedDay in it.days) it.copy(memberId = marker.memberId) else it }
+        val selectedForm = members.first { parseActivityGroupDescription(it.form.description).marker?.memberId == marker.memberId }.form
+        val rows = spec.overrides.map {
+            if (selectedForm.start.date.dayOfWeek in it.days && it.start == selectedForm.start.time &&
+                it.end == selectedForm.end.time && it.endsNextDay == (selectedForm.end.date > selectedForm.start.date))
+                it.copy(memberId = marker.memberId) else it
+        }
         return WeeklyActivityAssessment.Ready(marker, members, rows)
     }
 
@@ -221,7 +260,7 @@ fun assessWeeklyActivity(
             form.start.date != firstWeeklyDate(marker.startDate, rule.byDays) ||
             rule.end is RecurrenceEnd.Count ||
             daySpan !in 0L..1L || (daySpan == 0L && form.end.time <= form.start.time)
-        ) return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence)
+        ) return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence, "legacy schedule shape")
         val periodEnd = marker.endExclusive
         val validEnd = if (periodEnd == null) {
             rule.end == RecurrenceEnd.Never
@@ -232,14 +271,13 @@ fun assessWeeklyActivity(
                 .first { it.dayOfWeek in rule.byDays }
             until != null && until >= last && until < next
         }
-        if (!validEnd) return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence)
+        if (!validEnd) return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence, "legacy schedule end")
         WeeklyActivitySchedule(
             rule.byDays, form.start.time, form.end.time, daySpan == 1L,
             requireNotNull(parseActivityGroupDescription(form.description).marker).memberId,
         )
     }
-    val allDays = schedules.flatMap { it.days }
-    if (allDays.distinct().size != allDays.size) {
+    if (hasDuplicateWeeklyTimes(schedules)) {
         return WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.OverlappingDays)
     }
     return WeeklyActivityAssessment.Ready(marker, members, schedules)
@@ -296,14 +334,14 @@ fun weeklyActivityForms(
     zone: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.currentSystemDefault(),
 ): List<EventForm> {
     require(!form.isAllDay && schedules.isNotEmpty())
-    require(schedules.size <= 7 && memberIds.size == schedules.size && memberIds.distinct().size == memberIds.size)
-    val days = mutableSetOf<DayOfWeek>()
+    require(schedules.size <= 32 && memberIds.size == schedules.size && memberIds.distinct().size == memberIds.size)
+    require(!hasDuplicateWeeklyTimes(schedules))
     for (schedule in schedules) {
-        require(schedule.days.isNotEmpty() && schedule.days.none { it in days })
+        require(schedule.days.isNotEmpty())
         require(schedule.endsNextDay || schedule.end > schedule.start)
-        days.addAll(schedule.days)
     }
-    val text = parseActivityGroupDescription(form.description).text
+    val parsedDescription = parseActivityGroupDescription(form.description)
+    val text = parsedDescription.text
     return schedules.mapIndexed { index, schedule ->
         val date = firstWeeklyDate(form.start.date, schedule.days)
         require(endExclusive == null || date < endExclusive)
@@ -318,7 +356,7 @@ fun weeklyActivityForms(
                 end = endExclusive?.let { RecurrenceEnd.Until(it.plus(DatePeriod(days = -1))) }
                     ?: RecurrenceEnd.Never,
             ).toRRule(zone),
-            description = activityGroupDescription(text, ActivityGroupMarker(id, periodId, memberIds[index], schedules.size, form.start.date, endExclusive)),
+            description = activityGroupDescription(text, ActivityGroupMarker(id, periodId, memberIds[index], schedules.size, form.start.date, endExclusive, colorHex = parsedDescription.marker?.colorHex)),
         )
     }
 }

@@ -179,6 +179,7 @@ fun DeleteEventDialog(
     onConfirm: (RecurringWriteScope) -> Unit,
     onDismiss: () -> Unit,
     isActivity: Boolean = false,
+    isOneOffActivity: Boolean = false,
     onConfirmActivity: ((RecurringWriteScope, Boolean) -> Unit)? = null,
 ) {
     var scope by rememberSaveable { mutableStateOf(RecurringWriteScope.ThisEvent) }
@@ -188,7 +189,8 @@ fun DeleteEventDialog(
         title = {
             Text(
                 stringResource(
-                    if (isRecurring) R.string.event_delete_recurring_title
+                    if (isOneOffActivity) R.string.event_delete_multiple_title
+                    else if (isRecurring) R.string.event_delete_recurring_title
                     else R.string.event_delete_title,
                 ),
             )
@@ -197,21 +199,21 @@ fun DeleteEventDialog(
             if (isRecurring) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                     OptionCard(
-                        label = stringResource(R.string.event_delete_option_occurrence),
+                        label = stringResource(if (isOneOffActivity) R.string.event_multiple_only_this else R.string.event_delete_option_occurrence),
                         onClick = { scope = RecurringWriteScope.ThisEvent; selectedScheduleOnly = false },
                         selected = scope == RecurringWriteScope.ThisEvent,
                     )
-                    OptionCard(
+                    if (!isOneOffActivity) OptionCard(
                         label = stringResource(if (isActivity) R.string.weekly_activity_following_all else R.string.event_delete_option_following),
                         onClick = { scope = RecurringWriteScope.ThisAndFollowing; selectedScheduleOnly = false },
                         selected = scope == RecurringWriteScope.ThisAndFollowing && !selectedScheduleOnly,
                     )
                     OptionCard(
-                        label = stringResource(if (isActivity) R.string.weekly_activity_all_all else R.string.event_delete_option_series),
+                        label = stringResource(if (isOneOffActivity) R.string.event_multiple_all else if (isActivity) R.string.weekly_activity_all_all else R.string.event_delete_option_series),
                         onClick = { scope = RecurringWriteScope.AllEvents; selectedScheduleOnly = false },
                         selected = scope == RecurringWriteScope.AllEvents && !selectedScheduleOnly,
                     )
-                    if (isActivity) {
+                    if (isActivity && !isOneOffActivity) {
                         OptionCard(
                             label = stringResource(R.string.weekly_activity_following_one),
                             onClick = { scope = RecurringWriteScope.ThisAndFollowing; selectedScheduleOnly = true },
@@ -232,7 +234,10 @@ fun DeleteEventDialog(
             TextButton(
                 onClick = {
                     val selected = if (isRecurring) scope else RecurringWriteScope.AllEvents
-                    if (isActivity && onConfirmActivity != null) onConfirmActivity(selected, selectedScheduleOnly)
+                    if (isActivity && onConfirmActivity != null) {
+                        if (isOneOffActivity && selected == RecurringWriteScope.ThisEvent) onConfirmActivity(RecurringWriteScope.AllEvents, true)
+                        else onConfirmActivity(selected, selectedScheduleOnly)
+                    }
                     else onConfirm(selected)
                 },
             ) {

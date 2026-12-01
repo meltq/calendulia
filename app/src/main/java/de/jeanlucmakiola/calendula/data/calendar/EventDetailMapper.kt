@@ -12,6 +12,7 @@ import de.jeanlucmakiola.calendula.domain.Availability
 import de.jeanlucmakiola.calendula.domain.EventDetail
 import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.EventStatus
+import de.jeanlucmakiola.calendula.domain.activityExactColor
 import de.jeanlucmakiola.calendula.domain.Reminder
 import de.jeanlucmakiola.calendula.domain.ReminderMethod
 import de.jeanlucmakiola.calendula.domain.ics.parseRfc2445DurationMillis
@@ -58,7 +59,8 @@ internal fun ColumnReader.toEventDetailCore(
     // cases apart, while the instance carries the calendar fallback for display.
     val eventColor = getIntOrNull(EventDetailProjection.IDX_EVENT_COLOR)
     val eventColorKey = getString(EventDetailProjection.IDX_EVENT_COLOR_KEY)
-    val color = eventColor ?: getInt(EventDetailProjection.IDX_CALENDAR_COLOR)
+    val exactColor = activityExactColor(getString(EventDetailProjection.IDX_DESCRIPTION))
+    val color = exactColor ?: eventColor ?: getInt(EventDetailProjection.IDX_CALENDAR_COLOR)
 
     val eventId = getLong(EventDetailProjection.IDX_EVENT_ID)
     val isAllDay = getInt(EventDetailProjection.IDX_ALL_DAY) != 0
@@ -72,6 +74,7 @@ internal fun ColumnReader.toEventDetailCore(
         isAllDay = isAllDay,
         color = color,
         location = getString(EventDetailProjection.IDX_LOCATION),
+        exactColor = exactColor != null,
     )
 
     // All-day reminders are stored as a wall-clock-shifted offset (see
@@ -106,8 +109,8 @@ internal fun ColumnReader.toEventDetailCore(
         accessLevel = mapAccessLevel(getInt(EventDetailProjection.IDX_ACCESS_LEVEL)),
         eventTimezone = getString(EventDetailProjection.IDX_EVENT_TIMEZONE),
         selfStatus = mapAttendeeStatus(getInt(EventDetailProjection.IDX_SELF_ATTENDEE_STATUS)),
-        eventColor = eventColor,
-        eventColorKey = eventColorKey,
+        eventColor = exactColor ?: eventColor,
+        eventColorKey = if (exactColor != null) null else eventColorKey,
         isException = !isNull(EventDetailProjection.IDX_ORIGINAL_ID) || !isNull(EventDetailProjection.IDX_ORIGINAL_SYNC_ID),
         originalOccurrenceMillis = getLongOrNull(EventDetailProjection.IDX_ORIGINAL_INSTANCE_TIME),
     )

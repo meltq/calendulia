@@ -168,7 +168,9 @@ private fun planRecurringActivitySelectedDelete(
     val day = selectedMember.form.start.date.dayOfWeek
     val selectedSpec = decodeActivityScheduleSpec(selected.marker.scheduleSpec.orEmpty())
         ?: return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.UnsupportedDates)
-    val days = selectedSpec.overrides.firstOrNull { day in it.days }?.days
+    val selectedRow = selectedSpec.overrides.firstOrNull { day in it.days && it.start == selectedMember.form.start.time &&
+        it.end == selectedMember.form.end.time && it.endsNextDay == (selectedMember.form.end.date > selectedMember.form.start.date) }
+    val days = selectedRow?.days
         ?: (kotlinx.datetime.DayOfWeek.entries.toSet() - selectedSpec.overrides.flatMap { it.days }.toSet())
     val affected = periods.withIndex().filter { scope !is WeeklyActivityEditScope.Following || it.index >= selectedIndex }
     if (!safety.keys.containsAll(affected.flatMap { it.value.members }.map { it.eventId })) return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.MissingSafetyInformation)
@@ -185,9 +187,15 @@ private fun planRecurringActivitySelectedDelete(
         val base = period.members.first().form.copy(start = FormTime(LocalDateTime(anchor, spec.defaultStart)), end = FormTime(LocalDateTime(end, spec.defaultEnd)), rrule = marker.recurrence)
         val split = (scope as? WeeklyActivityEditScope.Following)?.startDate?.takeIf { index == selectedIndex && it > marker.startDate }
         if (split != null && marker.endExclusive != null && split >= marker.endExclusive) return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.InvalidSchedule)
+        val remaining = if (selectedRow == null) spec.overrides else spec.overrides.mapNotNull { row ->
+            val matching = row.start == selectedRow.start && row.end == selectedRow.end && row.endsNextDay == selectedRow.endsNextDay
+            val retained = if (matching) row.days - days else row.days
+            row.copy(days = retained).takeIf { retained.isNotEmpty() }
+        }
+        val excluded = marker.excludedDays + days.filter { dayToRemove -> remaining.none { dayToRemove in it.days } }
         val replacement = runCatching {
-            val before = if (split != null) recurringActivityForms(base, spec.overrides, marker.groupId, base.resolvedZone(deviceZone), marker.periodId, marker.startDate, split, marker.excludedDays) else emptyList()
-            val after = recurringActivityForms(base, spec.overrides, marker.groupId, base.resolvedZone(deviceZone), if (split == null) marker.periodId else UUID.randomUUID(), split ?: marker.startDate, marker.endExclusive, marker.excludedDays + days)
+            val before = if (split != null) recurringActivityForms(base, spec.overrides, marker.groupId, base.resolvedZone(deviceZone), marker.periodId, marker.startDate, split, marker.excludedDays, oneOff = marker.oneOff) else emptyList()
+            val after = recurringActivityForms(base, remaining, marker.groupId, base.resolvedZone(deviceZone), if (split == null) marker.periodId else UUID.randomUUID(), split ?: marker.startDate, marker.endExclusive, excluded, oneOff = marker.oneOff)
             before + after
         }.getOrNull() ?: return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.InvalidSchedule)
         steps += replacement.map(WeeklyActivityStep::Create)
@@ -224,7 +232,7 @@ private fun planRecurringActivityDeleteFollowing(
             start = FormTime(LocalDateTime(anchor, spec.defaultStart)), end = FormTime(LocalDateTime(end, spec.defaultEnd)),
             rrule = marker.recurrence,
         )
-        runCatching { recurringActivityForms(base, spec.overrides, marker.groupId, base.resolvedZone(deviceZone), marker.periodId, marker.startDate, split, marker.excludedDays) }
+        runCatching { recurringActivityForms(base, spec.overrides, marker.groupId, base.resolvedZone(deviceZone), marker.periodId, marker.startDate, split, marker.excludedDays, oneOff = marker.oneOff) }
             .getOrNull() ?: return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.InvalidSchedule)
     } else emptyList()
     return WeeklyActivityPlanResult.Ready(
@@ -247,7 +255,7 @@ fun planRecurringActivityEdit(
     deviceZone: TimeZone,
 ): WeeklyActivityPlanResult {
     val marker = activity.marker
-    if (marker.recurrence == null || edited.rrule == null) {
+    if (marker.recurrence == null) {
         return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.UnsupportedDates)
     }
     if (!safety.keys.containsAll(activity.members.map { it.eventId })) {
@@ -258,13 +266,13 @@ fun planRecurringActivityEdit(
     }
     val previous = decodeActivityScheduleSpec(marker.scheduleSpec.orEmpty())
         ?: return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.UnsupportedDates)
-    val changedPattern = edited.rrule != marker.recurrence || schedules.map { it.copy(memberId = null) } != previous.overrides ||
+    val changedPattern = edited.rrule != (if (marker.oneOff) null else marker.recurrence) || schedules.map { it.copy(memberId = null) } != previous.overrides ||
         edited.start.time != previous.defaultStart || edited.end.time != previous.defaultEnd ||
         (edited.end.date > edited.start.date) != previous.defaultEndsNextDay || edited.timezone != original.timezone
     if (!changedPattern) {
         val steps = activity.members.mapNotNull { member ->
             val shared = applySharedActivityChanges(original, edited, member.form)
-            val memberMarker = requireNotNull(parseActivityGroupDescription(member.form.description).marker)
+            val memberMarker = requireNotNull(parseActivityGroupDescription(shared.description).marker)
             val after = shared.copy(description = activityGroupDescription(parseActivityGroupDescription(shared.description).text, memberMarker))
             if (after == member.form) null else if (after.calendarId != member.form.calendarId) {
                 WeeklyActivityStep.Move(member.eventId, member.form, after)
@@ -280,8 +288,9 @@ fun planRecurringActivityEdit(
     val base = edited.copy(
         start = FormTime(LocalDateTime(anchor, edited.start.time)),
         end = FormTime(LocalDateTime(endDate, edited.end.time)),
+        rrule = edited.rrule ?: ONE_OFF_ACTIVITY_RULE,
     )
-    val forms = runCatching { recurringActivityForms(base, schedules, marker.groupId, base.resolvedZone(deviceZone), marker.periodId, marker.startDate, marker.endExclusive, marker.excludedDays) }
+    val forms = runCatching { recurringActivityForms(base, schedules, marker.groupId, base.resolvedZone(deviceZone), marker.periodId, marker.startDate, marker.endExclusive, marker.excludedDays, oneOff = edited.rrule == null) }
         .getOrNull() ?: return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.InvalidSchedule)
     return WeeklyActivityPlanResult.Ready(
         forms.map(WeeklyActivityStep::Create) + activity.members.map { WeeklyActivityStep.Delete(it.eventId, it.form) },
@@ -320,7 +329,7 @@ fun planRecurringActivityFollowing(
     val future = edited.copy(start = FormTime(LocalDateTime(newAnchor, edited.start.time)), end = FormTime(LocalDateTime(newEnd, edited.end.time)))
     val created = runCatching {
         val historical = if (activity.members.any { it.form.start.date < split }) {
-            recurringActivityForms(old, spec.overrides, marker.groupId, old.resolvedZone(deviceZone), marker.periodId, marker.startDate, split, marker.excludedDays)
+            recurringActivityForms(old, spec.overrides, marker.groupId, old.resolvedZone(deviceZone), marker.periodId, marker.startDate, split, marker.excludedDays, oneOff = marker.oneOff)
         } else emptyList()
         val following = recurringActivityForms(future, schedules, marker.groupId, future.resolvedZone(deviceZone), periodStart = split, endExclusive = marker.endExclusive, excludedDays = marker.excludedDays)
         historical + following
@@ -358,11 +367,15 @@ fun planRecurringActivityAcrossPeriods(
         val shared = applySharedActivityChanges(original, edited, old)
         val target = if (selectedOriginal != null) {
             val remaining = old.weeklySchedules.mapNotNull { row ->
-                val days = row.days - selectedOriginal.days
+                val matchesTime = row.start == selectedOriginal.start && row.end == selectedOriginal.end &&
+                    row.endsNextDay == selectedOriginal.endsNextDay
+                val days = if (matchesTime) row.days - selectedOriginal.days else row.days
                 if (days.isEmpty()) null else row.copy(days = days, memberId = null)
             }
             val replacement = selectedEdited?.copy(memberId = null)
-            if (replacement != null && remaining.any { row -> row.days.any { it in replacement.days } }) return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.InvalidSchedule)
+            if (replacement != null && remaining.any { row -> row.start == replacement.start && row.end == replacement.end &&
+                    row.endsNextDay == replacement.endsNextDay && row.days.any { it in replacement.days } })
+                return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.InvalidSchedule)
             old.copy(weeklySchedules = remaining + listOfNotNull(replacement))
         } else if (patternChanged) {
             val date = old.start.date
@@ -413,6 +426,7 @@ fun planRecurringActivityDayShift(
             base, rows, marker.groupId, base.resolvedZone(deviceZone), marker.periodId,
             marker.startDate.plus(DatePeriod(days = days)), marker.endExclusive?.plus(DatePeriod(days = days)),
             marker.excludedDays.map(::shiftedDay).toSet(),
+            oneOff = marker.oneOff,
         ) }.getOrNull() ?: return WeeklyActivityPlanResult.Blocked(WeeklyActivityPlanProblem.InvalidSchedule)
         steps += replacement.map(WeeklyActivityStep::Create)
         steps += period.members.map { WeeklyActivityStep.Delete(it.eventId, it.form) }
@@ -474,14 +488,20 @@ fun planWeeklyActivityAcrossPeriods(
 
 /** Apply only user-edited shared fields, retaining older periods' other values. */
 private fun applySharedActivityChanges(original: EventForm, edited: EventForm, target: EventForm): EventForm {
-    val originalNotes = parseActivityGroupDescription(original.description).text
-    val editedNotes = parseActivityGroupDescription(edited.description).text
+    val originalDescription = parseActivityGroupDescription(original.description)
+    val editedDescription = parseActivityGroupDescription(edited.description)
+    val targetDescription = parseActivityGroupDescription(target.description)
+    val notes = if (editedDescription.text != originalDescription.text) editedDescription.text else targetDescription.text
+    val colorChanged = editedDescription.marker?.colorHex != originalDescription.marker?.colorHex
+    val marker = targetDescription.marker?.let {
+        if (colorChanged) it.copy(colorHex = editedDescription.marker?.colorHex) else it
+    }
     return target.copy(
         calendarId = if (edited.calendarId != original.calendarId) edited.calendarId else target.calendarId,
         title = if (edited.title != original.title) edited.title else target.title,
         timezone = if (edited.timezone != original.timezone) edited.timezone else target.timezone,
         location = if (edited.location != original.location) edited.location else target.location,
-        description = if (editedNotes != originalNotes) editedNotes else target.description,
+        description = if (marker != null) activityGroupDescription(notes, marker, targetDescription.originalOccurrenceMillis) else notes,
         reminders = if (edited.reminders != original.reminders) edited.reminders else target.reminders,
         availability = if (edited.availability != original.availability) edited.availability else target.availability,
         accessLevel = if (edited.accessLevel != original.accessLevel) edited.accessLevel else target.accessLevel,
@@ -514,9 +534,9 @@ fun planWeeklyActivityEdit(
     if (activity.members.any { requireNotNull(safety[it.eventId]).hasAdditionalDates }) {
         return blocked(WeeklyActivityPlanProblem.UnsupportedDates)
     }
-    if (edited.isAllDay || schedules.isEmpty() || schedules.size > 7 ||
+    if (edited.isAllDay || schedules.isEmpty() || schedules.size > 32 ||
         schedules.any { it.days.isEmpty() || (!it.endsNextDay && it.end <= it.start) } ||
-        schedules.flatMap { it.days }.let { it.size != it.distinct().size }
+        hasDuplicateWeeklyTimes(schedules)
     ) return blocked(WeeklyActivityPlanProblem.InvalidSchedule)
 
     val marker = activity.marker

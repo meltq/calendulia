@@ -69,6 +69,8 @@ data class EventEditUiState(
     /** The form was opened from a series carrying an activity marker. */
     val isWeeklyActivity: Boolean = false,
     val isRecurrenceAwareActivity: Boolean = false,
+    val isOneOffActivity: Boolean = false,
+    val convertingToActivity: Boolean = false,
     /** The activity is incomplete, duplicated, or changed outside the app. */
     val weeklyActivityConflict: Boolean = false,
     val weeklyScheduleChanged: Boolean = false,

@@ -292,7 +292,7 @@ private fun EdgeBar(
 ) {
     block ?: return
     val span = remember(block) { block.renderedSpan() }
-    val color = eventFill(block.event.color, dark, LocalSoftenColors.current)
+    val color = eventFill(block.event.color, dark, LocalSoftenColors.current && !block.event.exactColor)
     val label = stringResource(
         if (edge == ViewportEdge.Top) R.string.timeline_earlier_events else R.string.timeline_later_events,
     )

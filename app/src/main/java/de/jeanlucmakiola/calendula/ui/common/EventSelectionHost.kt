@@ -139,6 +139,7 @@ fun EventSelectionHost(host: ChromeHost, viewModel: EventActionsViewModel) {
         DeleteEventDialog(
             isRecurring = prompt.isRecurring,
             isActivity = prompt.isActivity,
+            isOneOffActivity = prompt.isOneOffActivity,
             onConfirmActivity = { writeScope, selectedOnly ->
                 host.selection?.takeIf { it.event == prompt.event }?.dismiss()
                 viewModel.confirmDelete(writeScope, selectedOnly)

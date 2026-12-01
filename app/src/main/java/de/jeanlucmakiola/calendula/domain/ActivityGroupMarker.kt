@@ -32,14 +32,18 @@ data class ActivityGroupMarker(
     /** Original recurrence anchor when a later period begins after it. */
     val anchorDate: LocalDate? = null,
     val excludedDays: Set<DayOfWeek> = emptySet(),
+    /** A logical one-off represented by count-one provider series. */
+    val oneOff: Boolean = false,
+    /** Exact app-specific RGB color, stored in the synced group marker. */
+    val colorHex: String? = null,
 ) {
-    init { require(memberCount in 1..7 && (endExclusive == null || endExclusive > startDate) && (anchorDate == null || anchorDate <= startDate)) }
+    init { require(memberCount in 1..256 && (endExclusive == null || endExclusive > startDate) && (anchorDate == null || anchorDate <= startDate) && (colorHex == null || colorHex.matches(Regex("[0-9A-F]{6}")))) }
 }
 
 private const val UUID_PATTERN = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
 private val activityMarker = Regex(
-    "(?:^|\\n)\\[Calendulia group: ($UUID_PATTERN)(?:; period: ($UUID_PATTERN); member: ($UUID_PATTERN); count: ([1-7]); start: (\\d{4}-\\d{2}-\\d{2}); end: (none|\\d{4}-\\d{2}-\\d{2})(?:; recurrence: ([A-Za-z0-9_-]+))?(?:; schedules: ([A-Za-z0-9_-]+))?(?:; anchor: (\\d{4}-\\d{2}-\\d{2}))?(?:; exclude: ([1-7]+))?(?:; occurrence: (-?\\d+))?)?]$",
+    "(?:^|\\n)\\[Calendulia group: ($UUID_PATTERN)(?:; period: ($UUID_PATTERN); member: ($UUID_PATTERN); count: ([1-9][0-9]{0,2}); start: (\\d{4}-\\d{2}-\\d{2}); end: (none|\\d{4}-\\d{2}-\\d{2})(?:; recurrence: ([A-Za-z0-9_-]+))?(?:; schedules: ([A-Za-z0-9_-]+))?(?:; anchor: (\\d{4}-\\d{2}-\\d{2}))?(?:; exclude: ([1-7]+))?(?:; occurrence: (-?\\d+))?(?:; oneoff: (1))?(?:; color: ([0-9A-Fa-f]{6}))?)?]$",
 )
 
 /** Read a marker only when it is the final line, leaving ordinary notes intact. */
@@ -51,6 +55,7 @@ fun parseActivityGroupDescription(description: String): ActivityGroupDescription
         return ActivityGroupDescription(description, null)
     }
     val marker = if (match.groupValues[2].isNotEmpty()) {
+        if (match.groupValues[4].toInt() > 256) return ActivityGroupDescription(description, null)
         val date = runCatching { LocalDate.parse(match.groupValues[5]) }.getOrNull()
             ?: return ActivityGroupDescription(description, null)
         val end = if (match.groupValues[6] == "none") null else {
@@ -62,6 +67,7 @@ fun parseActivityGroupDescription(description: String): ActivityGroupDescription
             runCatching { String(Base64.getUrlDecoder().decode(it), Charsets.UTF_8) }.getOrNull()
                 ?: return ActivityGroupDescription(description, null)
         }
+        if (match.groupValues[12].isNotEmpty() && recurrence != ONE_OFF_ACTIVITY_RULE) return ActivityGroupDescription(description, null)
         val schedules = match.groupValues[8].takeIf { it.isNotEmpty() }?.let {
             runCatching { String(Base64.getUrlDecoder().decode(it), Charsets.UTF_8) }.getOrNull()
                 ?: return ActivityGroupDescription(description, null)
@@ -72,7 +78,7 @@ fun parseActivityGroupDescription(description: String): ActivityGroupDescription
         if (anchor != null && anchor > date) return ActivityGroupDescription(description, null)
         val excluded = match.groupValues[10].map { DayOfWeek.entries[it.digitToInt() - 1] }.toSet()
         if (excluded.size != match.groupValues[10].length) return ActivityGroupDescription(description, null)
-        ActivityGroupMarker(id, UUID.fromString(match.groupValues[2]), UUID.fromString(match.groupValues[3]), match.groupValues[4].toInt(), date, end, recurrence, schedules, anchor, excluded)
+        ActivityGroupMarker(id, UUID.fromString(match.groupValues[2]), UUID.fromString(match.groupValues[3]), match.groupValues[4].toInt(), date, end, recurrence, schedules, anchor, excluded, match.groupValues[12].isNotEmpty(), match.groupValues[13].takeIf { it.isNotEmpty() }?.uppercase())
     } else {
         null
     }
@@ -88,10 +94,17 @@ fun activityGroupDescription(text: String, groupId: UUID): String =
 /** Encode enough identity to detect missing and duplicated series after sync. */
 fun activityGroupDescription(text: String, marker: ActivityGroupMarker, originalOccurrenceMillis: Long? = null): String {
     val occurrence = originalOccurrenceMillis?.let { "; occurrence: $it" }.orEmpty()
+    val oneOff = if (marker.oneOff) "; oneoff: 1" else ""
+    val color = marker.colorHex?.let { "; color: $it" }.orEmpty()
     val recurrence = marker.recurrence?.let { "; recurrence: " + Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
     val schedules = marker.scheduleSpec?.let { "; schedules: " + Base64.getUrlEncoder().withoutPadding().encodeToString(it.toByteArray(Charsets.UTF_8)) }.orEmpty()
     val anchor = marker.anchorDate?.let { "; anchor: $it" }.orEmpty()
     val excluded = marker.excludedDays.sortedBy { it.ordinal }.joinToString("") { (it.ordinal + 1).toString() }.let { if (it.isEmpty()) "" else "; exclude: $it" }
-    val line = "[Calendulia group: ${marker.groupId}; period: ${marker.periodId}; member: ${marker.memberId}; count: ${marker.memberCount}; start: ${marker.startDate}; end: ${marker.endExclusive ?: "none"}$recurrence$schedules$anchor$excluded$occurrence]"
+    val line = "[Calendulia group: ${marker.groupId}; period: ${marker.periodId}; member: ${marker.memberId}; count: ${marker.memberCount}; start: ${marker.startDate}; end: ${marker.endExclusive ?: "none"}$recurrence$schedules$anchor$excluded$occurrence$oneOff$color]"
     return if (text.isEmpty()) line else "$text\n$line"
+}
+
+/** Color stored in a verified group marker, as opaque Android ARGB. */
+fun activityExactColor(description: String?): Int? = description?.let {
+    parseActivityGroupDescription(it).marker?.colorHex?.toLong(16)?.or(0xff000000L)?.toInt()
 }

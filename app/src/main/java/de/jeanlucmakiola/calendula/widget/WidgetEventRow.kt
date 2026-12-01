@@ -85,8 +85,8 @@ internal fun WidgetEventRow(
     quiet: Boolean = false,
 ) {
     val context = LocalContext.current
-    val day = widgetEventFill(event.color, dark = false, soften, dimmed)
-    val night = widgetEventFill(event.color, dark = true, soften, dimmed)
+    val day = widgetEventFill(event.color, dark = false, soften && !event.exactColor, dimmed)
+    val night = widgetEventFill(event.color, dark = true, soften && !event.exactColor, dimmed)
     val card = widgetCardColor()
     WidgetGroupedRow(position = position, color = if (quiet) card else themedColor(day = day, night = night)) {
         Column(

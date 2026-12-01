@@ -20,6 +20,108 @@ class WeeklyActivityTest {
     )
 
     @Test
+    fun `exact color survives marker roundtrip and schedule regeneration`() {
+        val row = WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(9, 0), LocalTime(10, 0))
+        val initial = recurringActivityForms(form.copy(rrule = "FREQ=WEEKLY;BYDAY=MO"), listOf(row), id, TimeZone.UTC)
+        val parsed = parseActivityGroupDescription(initial.first().description)
+        val description = activityGroupDescription(parsed.text, requireNotNull(parsed.marker).copy(colorHex = "226F54"))
+        assertThat(activityExactColor(description)).isEqualTo(0xFF226F54.toInt())
+        assertThat(parseActivityGroupDescription(description).text).isEqualTo("Notes")
+        val regenerated = recurringActivityForms(form.copy(rrule = "FREQ=WEEKLY;BYDAY=MO", description = description), listOf(row), id, TimeZone.UTC)
+        assertThat(parseActivityGroupDescription(regenerated.first().description).marker?.colorHex).isEqualTo("226F54")
+    }
+
+    @Test
+    fun `editing activity color updates every linked member`() {
+        val rows = listOf(WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY), LocalTime(9, 0), LocalTime(10, 0)))
+        val base = form.copy(rrule = "FREQ=WEEKLY;BYDAY=MO,TU")
+        val generated = recurringActivityForms(base, rows, id, TimeZone.UTC).map { member ->
+            val parsed = parseActivityGroupDescription(member.description)
+            member.copy(description = activityGroupDescription(parsed.text, requireNotNull(parsed.marker).copy(colorHex = "226F54")))
+        }
+        val members = generated.mapIndexed { index, member -> WeeklyActivityMember(index.toLong(), member) }
+        val activity = assessWeeklyActivity(parseActivityGroupDescription(generated.first().description), members, TimeZone.UTC) as WeeklyActivityAssessment.Ready
+        val original = base.copy(description = generated.first().description, color = 0xFF226F54.toInt())
+        val parsed = parseActivityGroupDescription(original.description)
+        val edited = original.copy(description = activityGroupDescription(parsed.text, requireNotNull(parsed.marker).copy(colorHex = "559972")), color = 0xFF559972.toInt())
+        val safety = members.associate { it.eventId to WeeklyActivitySafety(false, false) }
+        val plan = planRecurringActivityEdit(activity, original, edited, rows, safety, TimeZone.UTC) as WeeklyActivityPlanResult.Ready
+        assertThat(plan.steps).hasSize(members.size)
+        assertThat(plan.steps.map { parseActivityGroupDescription((it as WeeklyActivityStep.Update).updated.description).marker?.colorHex })
+            .containsExactlyElementsIn(List(members.size) { "559972" })
+    }
+
+    @Test
+    fun `google explicit default week start does not break activity`() {
+        val rows = listOf(WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(9, 0), LocalTime(10, 0)))
+        val forms = recurringActivityForms(form.copy(rrule = "FREQ=WEEKLY;BYDAY=MO"), rows, id, TimeZone.UTC)
+        fun assess(suffix: String) = assessWeeklyActivity(
+            parseActivityGroupDescription(forms.first().description),
+            forms.mapIndexed { index, item -> WeeklyActivityMember(index.toLong(), item.copy(rrule = item.rrule + suffix)) },
+            TimeZone.UTC,
+        )
+        assertThat(assess(";WKST=MO")).isInstanceOf(WeeklyActivityAssessment.Ready::class.java)
+        assertThat(assess(";WKST=SU")).isInstanceOf(WeeklyActivityAssessment.Conflict::class.java)
+    }
+
+    @Test
+    fun `one recurrence date can generate multiple independent times`() {
+        val monday = setOf(DayOfWeek.MONDAY)
+        val rows = listOf(
+            WeeklyActivitySchedule(monday, LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(monday, LocalTime(17, 0), LocalTime(18, 0)),
+        )
+        val recurring = form.copy(rrule = "FREQ=DAILY;COUNT=2")
+        val members = recurringActivityForms(recurring, rows, id, TimeZone.UTC)
+        assertThat(members.map { it.start.dateTime }).containsExactly(
+            LocalDateTime(2026, 11, 23, 9, 0), LocalDateTime(2026, 11, 23, 17, 0),
+            LocalDateTime(2026, 11, 24, 22, 0),
+        ).inOrder()
+        val selected = parseActivityGroupDescription(members[1].description)
+        val assessment = assessWeeklyActivity(selected, members.mapIndexed { index, event -> WeeklyActivityMember(index.toLong(), event) }, TimeZone.UTC)
+        assertThat(assessment).isInstanceOf(WeeklyActivityAssessment.Ready::class.java)
+        val restored = requireNotNull(restoreRecurringActivityForm(members[1], requireNotNull(selected.marker)))
+        assertThat(restored.weeklySchedules.map { it.memberId }).containsExactly(null, selected.marker!!.memberId).inOrder()
+    }
+
+    @Test
+    fun `group metadata supports more than seven provider members`() {
+        val rows = listOf(
+            WeeklyActivitySchedule(DayOfWeek.entries.toSet(), LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(DayOfWeek.entries.toSet(), LocalTime(17, 0), LocalTime(18, 0)),
+        )
+        val forms = recurringActivityForms(form.copy(rrule = "FREQ=DAILY;COUNT=7"), rows, id, TimeZone.UTC)
+        assertThat(forms).hasSize(14)
+        assertThat(forms.map { parseActivityGroupDescription(it.description).marker?.memberCount }).containsExactlyElementsIn(List(14) { 14 })
+        val members = forms.mapIndexed { index, event -> WeeklyActivityMember(index.toLong(), event) }
+        assertThat(assessWeeklyActivity(parseActivityGroupDescription(forms.last().description), members, TimeZone.UTC))
+            .isInstanceOf(WeeklyActivityAssessment.Ready::class.java)
+    }
+
+    @Test
+    fun `linked one-off times restore without showing a recurrence`() {
+        val rows = listOf(
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(17, 0), LocalTime(18, 0)),
+        )
+        val forms = recurringActivityForms(form.copy(rrule = ONE_OFF_ACTIVITY_RULE), rows, id, TimeZone.UTC, oneOff = true)
+        assertThat(forms).hasSize(2)
+        val marker = requireNotNull(parseActivityGroupDescription(forms.first().description).marker)
+        assertThat(marker.oneOff).isTrue()
+        assertThat(restoreRecurringActivityForm(forms.first(), marker)?.rrule).isNull()
+        val members = forms.mapIndexed { index, event -> WeeklyActivityMember(index.toLong(), event) }
+        assertThat(assessWeeklyActivity(parseActivityGroupDescription(forms.first().description), members, TimeZone.UTC))
+            .isInstanceOf(WeeklyActivityAssessment.Ready::class.java)
+        val ready = assessWeeklyActivity(parseActivityGroupDescription(forms.first().description), members, TimeZone.UTC) as WeeklyActivityAssessment.Ready
+        val safety = members.associate { it.eventId to WeeklyActivitySafety(false, false) }
+        val delete = planWeeklyActivityDelete(listOf(ready), marker.periodId, WeeklyActivityEditScope.All,
+            safety, emptyList(), TimeZone.UTC, selectedMemberOnly = marker.memberId) as WeeklyActivityPlanResult.Ready
+        val survivors = delete.steps.filterIsInstance<WeeklyActivityStep.Create>().map { it.form }
+        assertThat(survivors.map { it.start.time }).containsExactly(LocalTime(17, 0))
+        assertThat(parseActivityGroupDescription(survivors.single().description).marker?.oneOff).isTrue()
+    }
+
+    @Test
     fun `unassigned weekdays use the event default time`() {
         val weekend = WeeklyActivitySchedule(
             setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY), LocalTime(23, 0), LocalTime(23, 30),
@@ -79,8 +181,8 @@ class WeeklyActivityTest {
             .isInstanceOf(WeeklyActivityAssessment.Ready::class.java)
         val changed = members.toMutableList()
         changed[0] = changed[0].copy(form = changed[0].form.copy(rrule = "FREQ=DAILY"))
-        assertThat(assessWeeklyActivity(parseActivityGroupDescription(forms[0].description), changed, TimeZone.UTC))
-            .isEqualTo(WeeklyActivityAssessment.Conflict(WeeklyActivityConflict.UnsupportedRecurrence))
+        val conflict = assessWeeklyActivity(parseActivityGroupDescription(forms[0].description), changed, TimeZone.UTC) as WeeklyActivityAssessment.Conflict
+        assertThat(conflict.reason).isEqualTo(WeeklyActivityConflict.UnsupportedRecurrence)
     }
 
     @Test
@@ -232,6 +334,19 @@ class WeeklyActivityTest {
     fun `rejects overlapping weekdays`() {
         val row = WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(22, 0), LocalTime(22, 30))
         assertThrows<IllegalArgumentException> { weeklyActivityForms(form, listOf(row, row), id) }
+    }
+
+    @Test
+    fun `legacy weekly activity supports distinct times on the same day`() {
+        val rows = listOf(
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(9, 0), LocalTime(9, 30)),
+            WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY), LocalTime(17, 0), LocalTime(18, 0)),
+        )
+        val forms = weeklyActivityForms(form, rows, id, zone = TimeZone.UTC)
+        val members = forms.mapIndexed { index, event -> WeeklyActivityMember(index.toLong(), event) }
+        val assessed = assessWeeklyActivity(parseActivityGroupDescription(forms.first().description), members, TimeZone.UTC)
+        assertThat(assessed).isInstanceOf(WeeklyActivityAssessment.Ready::class.java)
+        assertThat((assessed as WeeklyActivityAssessment.Ready).schedules.map { it.start }).containsExactly(LocalTime(9, 0), LocalTime(17, 0))
     }
 
     @Test

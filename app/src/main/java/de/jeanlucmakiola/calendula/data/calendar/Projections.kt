@@ -63,6 +63,7 @@ internal object InstanceProjection {
         CalendarContract.Instances.EVENT_LOCATION,
         CalendarContract.Instances.SELF_ATTENDEE_STATUS,
         CalendarContract.Instances.STATUS,
+        CalendarContract.Instances.DESCRIPTION,
     )
 
     const val IDX_INSTANCE_ID = 0
@@ -77,6 +78,7 @@ internal object InstanceProjection {
     const val IDX_LOCATION = 9
     const val IDX_SELF_ATTENDEE_STATUS = 10
     const val IDX_STATUS = 11
+    const val IDX_DESCRIPTION = 12
 }
 
 /**
@@ -98,6 +100,7 @@ internal object CancelledEventProjection {
         CalendarContract.Events.EVENT_LOCATION,
         CalendarContract.Events.SELF_ATTENDEE_STATUS,
         CalendarContract.Events.STATUS,
+        CalendarContract.Events.DESCRIPTION,
     )
 }
 

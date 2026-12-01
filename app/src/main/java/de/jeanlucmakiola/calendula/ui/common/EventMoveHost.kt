@@ -62,7 +62,7 @@ fun EventMoveHost(
     val use24Hour = LocalUse24HourFormat.current
 
     prompt?.let { pending ->
-        val title = stringResource(if (pending.resize) R.string.event_resize_recurring_title else R.string.event_move_recurring_title)
+        val title = stringResource(if (pending.oneOffActivity) R.string.event_edit_multiple_title else if (pending.resize) R.string.event_resize_recurring_title else R.string.event_move_recurring_title)
         val reason = stringResource(R.string.event_move_occurrence_only).takeIf { pending.occurrenceOnly }
         if (pending.isActivity) {
             WeeklyActivityScopeDialog(
@@ -70,6 +70,7 @@ fun EventMoveHost(
                 onSelect = { scope, selectedOnly -> viewModel.moveWithScope(scope, selectedOnly) },
                 onDismiss = viewModel::cancelScope,
                 allowSeries = !pending.occurrenceOnly,
+                oneOff = pending.oneOffActivity,
                 reason = reason,
             )
         } else {
