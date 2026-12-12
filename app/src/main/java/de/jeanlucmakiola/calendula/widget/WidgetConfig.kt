@@ -73,6 +73,10 @@ internal val Preferences.widgetAppearance: WidgetAppearance
         opacity = this[OpacityKey] ?: 1f,
     )
 
+/** The activity widget starts transparent while still allowing later customization. */
+internal fun Preferences.widgetAppearance(kind: WidgetKind): WidgetAppearance =
+    widgetAppearance.let { if (kind == WidgetKind.FOCUS && this[BackgroundKey] == null) it.copy(background = WidgetBackground.TRANSPARENT) else it }
+
 /**
  * This widget's agenda options. A widget placed before per-widget options
  * existed has none stored, and keeps following the app-wide values in

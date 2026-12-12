@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="4dp"
+    tools:ignore="HardcodedText,SmallSp">
+    <TextView android:layout_width="match_parent" android:layout_height="44dp"
+        android:background="@drawable/preview_widget_event_bg" android:backgroundTint="@color/widget_preview_event_blue"
+        android:gravity="center_vertical" android:paddingHorizontal="14dp"
+        android:text="Research   9:30 – 10:30" android:textColor="@color/widget_preview_on_event_light" android:textSize="12sp" />
+    <TextView android:layout_width="match_parent" android:layout_height="44dp" android:layout_marginTop="4dp"
+        android:background="@drawable/preview_widget_event_bg" android:backgroundTint="@color/widget_preview_event_green"
+        android:gravity="center_vertical" android:paddingHorizontal="14dp"
+        android:text="Lunch   12:30 – 13:30" android:textColor="@color/widget_preview_on_event_light" android:textSize="12sp" />
+    <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_margin="4dp" android:background="@color/widget_preview_on_surface" />
+    <TextView android:layout_width="match_parent" android:layout_height="44dp"
+        android:background="@drawable/preview_widget_event_bg" android:backgroundTint="@color/widget_preview_event_blue"
+        android:gravity="center_vertical" android:paddingHorizontal="14dp"
+        android:text="Reading   9:00 – 10:00" android:textColor="@color/widget_preview_on_event_light" android:textSize="12sp" />
+</LinearLayout>

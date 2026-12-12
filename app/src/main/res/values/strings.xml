@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Calendula</string>
+    <string name="app_name">Calendulia</string>
     <string name="app_tagline">A modern calendar.</string>
     <!-- Alternative launcher label offered by the "App name" setting (issue #44),
          shown under the app icon. Translate it as the plain, generic word your
@@ -456,6 +456,8 @@
         <item quantity="other">%1$s, %2$d events</item>
     </plurals>
     <string name="widget_upcoming_label">Upcoming</string>
+    <string name="widget_focus_label">Current and next</string>
+    <string name="widget_focus_description">Current activity and the next two activities</string>
     <string name="widget_upcoming_description">Today\'s date over your next events</string>
     <string name="widget_upcoming_empty">No upcoming events</string>
     <string name="widget_today_label">Today</string>

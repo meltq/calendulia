@@ -6,7 +6,7 @@
         <item>Days</item>
         <item>Weeks</item>
     </string-array>
-    <string name="app_name">Calendula</string>
+    <string name="app_name">Calendulia</string>
     <string name="app_tagline">Een moderne agenda.</string>
     <string name="state_loading">Laden…</string>
     <string name="state_retry">Opnieuw proberen</string>

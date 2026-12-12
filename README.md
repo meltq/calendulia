@@ -1,3 +1,14 @@
+> This is a fork of [Calendula](https://codeberg.org/jlmakiola/calendula) created to implement additional features. All changes in this fork are AI-generated, with no guarantees about code quality or the safety of using it. Please support the [original project](https://codeberg.org/jlmakiola/calendula).
+
+## Changes in Calendulia
+
+- Recurring activities can use different times on different weekdays and multiple times per day. One-off activities can also have multiple times. Linked schedules and their settings are stored in event notes so they can sync.
+- Select multiple events to move or resize them together, pack them together, distribute their gaps, or delete the selection.
+- Exact activity colors can be saved in synced event notes and displayed in Calendulia, including when a calendar provider does not support those colors directly.
+- The **Current and next** widget shows up to three timed activities in colored pills, with a transparent background by default and a divider between days.
+- New events default to the first active writable calendar. The fork also includes fixes for deleting linked activities and recognizing calendar-provider sync formatting.
+- Calendulia uses the separate Android package ID `com.meltq.calendulia`, so it can be installed alongside Calendula. The original project's store links below are for Calendula, not this fork.
+
 <div align="center">
 
 <img src="fastlane/metadata/android/en-US/images/icon.png" width="112" alt="Calendula icon">

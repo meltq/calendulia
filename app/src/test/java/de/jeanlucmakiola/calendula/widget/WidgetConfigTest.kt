@@ -14,6 +14,13 @@ class WidgetConfigTest {
     private val defaults = AgendaWidgetOptions(AgendaRange.Week, WidgetSize.SMALL, true, PastEventDisplay.SHOW)
 
     @Test
+    fun `current and next widget defaults to transparent and keeps an explicit choice`() {
+        assertThat(emptyPreferences().widgetAppearance(WidgetKind.FOCUS).background).isEqualTo(WidgetBackground.TRANSPARENT)
+        val stored = mutablePreferencesOf().apply { putAppearance(WidgetAppearance(background = WidgetBackground.SOLID)) }
+        assertThat(stored.widgetAppearance(WidgetKind.FOCUS).background).isEqualTo(WidgetBackground.SOLID)
+    }
+
+    @Test
     fun `appearance and agenda style round-trip`() {
         val appearance = WidgetAppearance(WidgetBackground.SOLID, WidgetTheme.DARK, opacity = 0.6f)
         val options = defaults.copy(style = AgendaWidgetStyle.CLASSIC)

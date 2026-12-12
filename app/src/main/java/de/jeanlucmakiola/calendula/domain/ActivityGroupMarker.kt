@@ -43,10 +43,10 @@ data class ActivityGroupMarker(
 private const val UUID_PATTERN = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 
 private val activityMarker = Regex(
-    "(?:^|\\n)\\[Calendulia group: ($UUID_PATTERN)(?:; period: ($UUID_PATTERN); member: ($UUID_PATTERN); count: ([1-9][0-9]{0,2}); start: (\\d{4}-\\d{2}-\\d{2}); end: (none|\\d{4}-\\d{2}-\\d{2})(?:; recurrence: ([A-Za-z0-9_-]+))?(?:; schedules: ([A-Za-z0-9_-]+))?(?:; anchor: (\\d{4}-\\d{2}-\\d{2}))?(?:; exclude: ([1-7]+))?(?:; occurrence: (-?\\d+))?(?:; oneoff: (1))?(?:; color: ([0-9A-Fa-f]{6}))?)?]$",
+    "(?:^|\\n)\\[Calendulia group: ($UUID_PATTERN)(?:; period: ($UUID_PATTERN); member: ($UUID_PATTERN); count: ([1-9][0-9]{0,2}); start: (\\d{4}-\\d{2}-\\d{2}); end: (none|\\d{4}-\\d{2}-\\d{2})(?:; recurrence: ([A-Za-z0-9_-]+))?(?:; schedules: ([A-Za-z0-9_-]+))?(?:; anchor: (\\d{4}-\\d{2}-\\d{2}))?(?:; exclude: ([1-7]+))?(?:; occurrence: (-?\\d+))?(?:; oneoff: (1))?(?:; color: ([0-9A-Fa-f]{6}))?)?][ \\t\\r\\n]*\\z",
 )
 
-/** Read a marker only when it is the final line, leaving ordinary notes intact. */
+/** Read a marker only at the end, tolerating trailing whitespace added by sync. */
 fun parseActivityGroupDescription(description: String): ActivityGroupDescription {
     val match = activityMarker.find(description) ?: return ActivityGroupDescription(description, null)
     val id = try {

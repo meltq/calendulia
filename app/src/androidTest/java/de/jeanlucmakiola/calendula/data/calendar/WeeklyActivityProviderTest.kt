@@ -73,6 +73,10 @@ class WeeklyActivityProviderTest {
                 form.copy(description = de.jeanlucmakiola.calendula.domain.activityGroupDescription(parsed.text, requireNotNull(parsed.marker).copy(colorHex = "226F54")))
             }
             assertThat(repo.writeActivity(calendar, id, zone.id, forms.map(WeeklyActivityStep::Create))).isEqualTo(ActivityWriteResult.Complete)
+            // Simulate the trailing space that Google's sync adapter adds.
+            val eventId = repo.activityGroupMembers(calendar, id).single()
+            val synced = ContentValues().apply { put(CalendarContract.Events.DESCRIPTION, forms.single().description + " ") }
+            assertThat(context.contentResolver.update(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId), synced, null, null)).isEqualTo(1)
             val begin = LocalDateTime(2030, 1, 7, 0, 0).toInstant(zone).toEpochMilliseconds()
             val end = LocalDateTime(2030, 1, 8, 0, 0).toInstant(zone).toEpochMilliseconds()
             val event = source.instances(begin, end).single { it.calendarId == calendar }

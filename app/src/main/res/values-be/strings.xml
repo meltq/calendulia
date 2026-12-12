@@ -146,7 +146,7 @@
     <string name="event_edit_recurrence_end_until">На дату</string>
     <string name="event_edit_recurrence_end_count">Пасьля некалькіх разоў</string>
     <string name="event_edit_recurrence_times">разы(оў)</string>
-    <string name="app_name">Calendula</string>
+    <string name="app_name">Calendulia</string>
     <string name="event_edit_error_recurrence_ends_before_start">Паўторы заканчваюцца да пачатку падзеі</string>
     <string name="event_availability_busy">Заняты</string>
     <string name="event_access_default">Па змаўчаньні</string>

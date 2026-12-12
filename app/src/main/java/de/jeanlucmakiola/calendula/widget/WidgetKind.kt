@@ -24,6 +24,8 @@ import de.jeanlucmakiola.calendula.widget.countdown.CountdownWidget
 import de.jeanlucmakiola.calendula.widget.countdown.CountdownWidgetReceiver
 import de.jeanlucmakiola.calendula.widget.split.MonthDayWidget
 import de.jeanlucmakiola.calendula.widget.split.MonthDayWidgetReceiver
+import de.jeanlucmakiola.calendula.widget.focus.FocusWidget
+import de.jeanlucmakiola.calendula.widget.focus.FocusWidgetReceiver
 
 /** A content option a widget's config screen offers, besides background and theme. */
 enum class WidgetOption { STYLE, RANGE, TEXT_SIZE, PAST_DISPLAY, SHOW_TODAY, CALENDARS }
@@ -82,6 +84,12 @@ enum class WidgetKind(
         setOf(WidgetOption.RANGE, WidgetOption.TEXT_SIZE, WidgetOption.CALENDARS),
         DpSize(180.dp, 180.dp),
     ),
+    FOCUS(
+        FocusWidgetReceiver::class.java,
+        R.string.widget_focus_label,
+        setOf(WidgetOption.TEXT_SIZE, WidgetOption.CALENDARS),
+        DpSize(250.dp, 180.dp),
+    ),
     TODAY(
         TodayWidgetReceiver::class.java,
         R.string.widget_today_label,
@@ -112,6 +120,7 @@ enum class WidgetKind(
         DATE -> DateWidget()
         WEEK_STRIP -> WeekStripWidget()
         UPCOMING -> UpcomingWidget()
+        FOCUS -> FocusWidget()
         TODAY -> TodayWidget()
         COUNTDOWN -> CountdownWidget()
         MONTH_DAY -> MonthDayWidget()

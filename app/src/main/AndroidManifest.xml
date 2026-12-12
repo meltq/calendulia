@@ -394,6 +394,16 @@
         </receiver>
 
         <receiver
+            android:name=".widget.focus.FocusWidgetReceiver"
+            android:label="@string/widget_focus_label"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/appwidget_info_focus" />
+        </receiver>
+
+        <receiver
             android:name=".widget.upcoming.UpcomingWidgetReceiver"
             android:label="@string/widget_upcoming_label"
             android:exported="true">

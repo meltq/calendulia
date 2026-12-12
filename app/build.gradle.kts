@@ -20,7 +20,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "de.jeanlucmakiola.calendula"
+        applicationId = "com.meltq.calendulia"
         minSdk = 29
         targetSdk = 36
         // These committed values ARE the source of truth for a release: merging

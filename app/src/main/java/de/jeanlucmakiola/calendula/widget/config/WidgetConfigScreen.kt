@@ -52,6 +52,7 @@ import de.jeanlucmakiola.calendula.widget.quickadd.QuickAddWidgetContent
 import de.jeanlucmakiola.calendula.widget.date.DateWidgetContent
 import de.jeanlucmakiola.calendula.widget.week.WeekStripWidgetContent
 import de.jeanlucmakiola.calendula.widget.upcoming.UpcomingWidgetContent
+import de.jeanlucmakiola.calendula.widget.focus.FocusWidgetContent
 import de.jeanlucmakiola.calendula.widget.today.TodayWidgetContent
 import de.jeanlucmakiola.calendula.widget.countdown.CountdownOptions
 import de.jeanlucmakiola.calendula.widget.countdown.CountdownWidgetContent
@@ -181,6 +182,7 @@ internal fun WidgetConfigScreen(
                                     WidgetKind.TODAY ->
                                         TodayWidgetContent(preview.data, state.appearance, state.appTheme, preview = true)
                                     WidgetKind.UPCOMING -> UpcomingWidgetContent(preview.data, state.appearance, state.appTheme)
+                                    WidgetKind.FOCUS -> FocusWidgetContent(preview.data, state.appearance, state.appTheme)
                                     else -> WeekStripWidgetContent(preview.data, state.appearance, state.appTheme)
                                 }
                                 is WidgetPreviewData.Today -> if (state.kind == WidgetKind.DATE) {

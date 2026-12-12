@@ -32,6 +32,20 @@ class WeeklyActivityTest {
     }
 
     @Test
+    fun `synced trailing whitespace preserves activity marker and color`() {
+        val marker = ActivityGroupMarker(id, UUID.randomUUID(), UUID.randomUUID(), 1,
+            LocalDate(2026, 11, 23), colorHex = "226F54")
+        val encoded = activityGroupDescription("User notes", marker)
+        for (suffix in listOf(" ", "  ", "\r\n", " \t\n")) {
+            val parsed = parseActivityGroupDescription(encoded + suffix)
+            assertThat(parsed.marker).isEqualTo(marker)
+            assertThat(parsed.text).isEqualTo("User notes")
+            assertThat(activityExactColor(encoded + suffix)).isEqualTo(0xFF226F54.toInt())
+        }
+        assertThat(parseActivityGroupDescription("$encoded\nadditional notes").marker).isNull()
+    }
+
+    @Test
     fun `editing activity color updates every linked member`() {
         val rows = listOf(WeeklyActivitySchedule(setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY), LocalTime(9, 0), LocalTime(10, 0)))
         val base = form.copy(rrule = "FREQ=WEEKLY;BYDAY=MO,TU")

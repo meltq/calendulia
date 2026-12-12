@@ -22,6 +22,7 @@ import de.jeanlucmakiola.calendula.widget.WidgetSettings
 import de.jeanlucmakiola.calendula.widget.loadDays
 import de.jeanlucmakiola.calendula.widget.weekOf
 import de.jeanlucmakiola.calendula.widget.upcoming.loadUpcoming
+import de.jeanlucmakiola.calendula.widget.focus.loadFocus
 import de.jeanlucmakiola.calendula.widget.today.loadTodayList
 import de.jeanlucmakiola.calendula.domain.EventInstance
 import de.jeanlucmakiola.calendula.domain.hasEnded
@@ -182,7 +183,7 @@ class WidgetConfigViewModel @Inject constructor(
             WidgetConfigUiState.Ready(
                 kind = kind,
                 draft = WidgetDraft(
-                    appearance = stored.widgetAppearance,
+                    appearance = stored.widgetAppearance(kind),
                     content = stored.agendaWidgetOptions(settings.agendaDefaults),
                     hiddenCalendars = stored.hiddenCalendars,
                     countdown = stored.countdownOptions,
@@ -317,6 +318,7 @@ class WidgetConfigViewModel @Inject constructor(
             }
             WidgetKind.QUICK_ADD, WidgetKind.DATE -> WidgetPreviewData.Today(today(systemZone()))
             WidgetKind.UPCOMING -> WidgetPreviewData.Days(context.loadUpcoming(draft.loadContext(settings)).content)
+            WidgetKind.FOCUS -> WidgetPreviewData.Days(context.loadFocus(draft.loadContext(settings)).content)
             WidgetKind.TODAY -> WidgetPreviewData.Days(context.loadTodayList(draft.loadContext(settings)).content)
             WidgetKind.MONTH_DAY -> {
                 val index = monthIndexOf(today(systemZone()))

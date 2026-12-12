@@ -28,6 +28,9 @@ import de.jeanlucmakiola.calendula.widget.today.TodayWidgetContent
 import de.jeanlucmakiola.calendula.widget.today.TodayWidgetReceiver
 import de.jeanlucmakiola.calendula.widget.upcoming.UpcomingWidgetContent
 import de.jeanlucmakiola.calendula.widget.upcoming.UpcomingWidgetReceiver
+import de.jeanlucmakiola.calendula.widget.focus.FocusWidgetContent
+import de.jeanlucmakiola.calendula.widget.focus.FocusWidgetReceiver
+import de.jeanlucmakiola.floret.glance.WidgetBackground
 import de.jeanlucmakiola.calendula.widget.week.WeekStripWidgetContent
 import de.jeanlucmakiola.calendula.widget.week.WeekStripWidgetReceiver
 import de.jeanlucmakiola.floret.glance.publishWidgetPreviews
@@ -70,6 +73,7 @@ internal suspend fun publishCalendulaWidgetPreviews(context: Context) {
             DateWidgetReceiver::class,
             WeekStripWidgetReceiver::class,
             UpcomingWidgetReceiver::class,
+            FocusWidgetReceiver::class,
             TodayWidgetReceiver::class,
             CountdownWidgetReceiver::class,
             MonthDayWidgetReceiver::class,
@@ -135,6 +139,7 @@ internal suspend fun GlanceAppWidget.provideSamplePreview(context: Context, kind
             WidgetKind.DATE -> DateWidgetContent(today, appearance, theme)
             WidgetKind.WEEK_STRIP -> WeekStripWidgetContent(days(weekOf(today, weekStart)), appearance, theme)
             WidgetKind.UPCOMING -> UpcomingWidgetContent(days(today..today.plus(6, DateTimeUnit.DAY)), appearance, theme)
+            WidgetKind.FOCUS -> FocusWidgetContent(days(today..today.plus(6, DateTimeUnit.DAY)), appearance.copy(background = WidgetBackground.TRANSPARENT), theme)
             WidgetKind.TODAY -> TodayWidgetContent(days(today..today.plus(1, DateTimeUnit.DAY)), appearance, theme, preview = true)
             WidgetKind.COUNTDOWN -> CountdownWidgetContent(
                 CountdownData.Ready(

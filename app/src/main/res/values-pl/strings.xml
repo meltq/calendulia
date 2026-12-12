@@ -275,7 +275,7 @@
     <string name="font_jetbrains_mono">JetBrains Mono</string>
     <string name="settings_font_choose_file">Wybierz plik…</string>
     <string name="settings_font_custom_selected">Niestandardowa czcionka</string>
-    <string name="app_name">Calendula</string>
+    <string name="app_name">Calendulia</string>
     <string name="settings_font_import_failed">Nie udało się odczytać czcionki z pliku</string>
     <string name="settings_week_start">Pierwszy dzień tygodnia</string>
     <string name="settings_week_start_auto">Automatycznie</string>
